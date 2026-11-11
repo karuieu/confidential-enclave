@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/logger"
+
 	"karui/enclave/internal/attest"
 )
 
@@ -27,6 +29,9 @@ func main() {
 	measurements := flag.String("measurements", "", "measurements.json written by build/build.sh")
 	insecureDev := flag.Bool("insecure-dev", false, "accept unsigned dev evidence (local runs only)")
 	flag.Parse()
+	// The attestation library warns through its own logger about things the
+	// verifier already handles, such as fetching a certificate the host left out.
+	logger.Init("", false, false, io.Discard)
 
 	verified, err := run(*url, *measurements, *insecureDev)
 	if err != nil {

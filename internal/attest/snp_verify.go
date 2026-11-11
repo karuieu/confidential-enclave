@@ -7,9 +7,20 @@ import (
 	"fmt"
 
 	"github.com/google/go-sev-guest/abi"
+	"github.com/google/go-sev-guest/kds"
+	spb "github.com/google/go-sev-guest/proto/sevsnp"
 	"github.com/google/go-sev-guest/validate"
 	"github.com/google/go-sev-guest/verify"
 )
+
+// minimumFirmware is the oldest processor firmware accepted, by generation.
+// Older firmware has known ways for the host to read or alter guest memory.
+// SNP and microcode levels are the ones AMD-SB-3034 and AMD-SB-3027 ask for;
+// AMD names no bootloader level, so that one is what VPSBG's hosts report.
+// A generation without an entry is refused until its levels are known.
+var minimumFirmware = map[string]kds.TCBParts{
+	"Milan": {BlSpl: 4, SnpSpl: 0x1D, UcodeSpl: 0xDE},
+}
 
 func verifySNP(document []byte, policy Policy) (Verified, error) {
 	var doc snpDocument
@@ -30,9 +41,15 @@ func verifySNP(document []byte, policy Policy) (Verified, error) {
 		return Verified{}, fmt.Errorf("verify report signature: %w", err)
 	}
 
+	firmware, err := policy.minimumFirmware(attestation.GetReport(), options)
+	if err != nil {
+		return Verified{}, err
+	}
 	expected := reportData(policy.Nonce, doc.PublicKey)
 	err = validate.SnpAttestation(attestation, &validate.Options{
-		ReportData: expected[:],
+		ReportData:       expected[:],
+		MinimumTCB:       firmware,
+		MinimumLaunchTCB: firmware,
 		// Everything left false is refused, most of all Debug: the host can
 		// read the memory of a debug guest.
 		GuestPolicy:               abi.SnpPolicy{SMT: true},
@@ -59,4 +76,22 @@ func (p Policy) checkMeasurement(got []byte) error {
 		}
 	}
 	return fmt.Errorf("measurement %x is not in the policy", got)
+}
+
+func (p Policy) minimumFirmware(report *spb.Report, options *verify.Options) (kds.TCBParts, error) {
+	minimums := p.Firmware
+	if minimums == nil {
+		minimums = minimumFirmware
+	}
+	// Reports from before firmware 1.55 do not name the processor; then the
+	// generation is the one the certificate chain was checked against.
+	generation := kds.ProductLine(options.Product)
+	if fms := report.GetCpuid1EaxFms(); fms != 0 {
+		generation = kds.ProductLineFromFms(fms)
+	}
+	minimum, ok := minimums[generation]
+	if !ok {
+		return kds.TCBParts{}, fmt.Errorf("no firmware minimum is set for processor generation %q", generation)
+	}
+	return minimum, nil
 }

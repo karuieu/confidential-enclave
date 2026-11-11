@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/google/go-sev-guest/kds"
 	"github.com/google/go-sev-guest/verify"
 )
 
@@ -20,6 +21,8 @@ type Policy struct {
 	AllowDev bool
 	// SNP overrides the AMD roots, the certificate fetcher and the clock. Tests only.
 	SNP *verify.Options
+	// Firmware overrides the oldest firmware accepted per processor generation. Tests only.
+	Firmware map[string]kds.TCBParts
 }
 
 // Verified is the part of the evidence a caller may rely on.

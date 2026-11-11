@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/go-sev-guest/abi"
+	"github.com/google/go-sev-guest/kds"
 	sevtest "github.com/google/go-sev-guest/testing"
 	testclient "github.com/google/go-sev-guest/testing/client"
 	"github.com/google/go-sev-guest/verify"
@@ -20,6 +21,9 @@ const (
 	reportPolicyOffset      = 0x08
 	reportMeasurementOffset = 0x90
 )
+
+// The fake chip reports firmware levels of zero and no processor generation.
+const testGeneration = "Milan"
 
 var (
 	testNow         = time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)
@@ -62,7 +66,12 @@ func (c fakeChip) attest(t *testing.T) Evidence {
 }
 
 func (c fakeChip) policy() Policy {
-	return Policy{Nonce: testNonce, Measurements: [][]byte{testMeasurement}, SNP: c.goodRoot}
+	return Policy{
+		Nonce:        testNonce,
+		Measurements: [][]byte{testMeasurement},
+		SNP:          c.goodRoot,
+		Firmware:     map[string]kds.TCBParts{testGeneration: {}},
+	}
 }
 
 func wantRejected(t *testing.T, evidence Evidence, policy Policy, reason string) {
@@ -163,4 +172,20 @@ func TestSNPRejectsTamperedReport(t *testing.T) {
 	evidence.Document, _ = json.Marshal(doc)
 
 	wantRejected(t, evidence, chip.policy(), "verify report signature")
+}
+
+func TestSNPRejectsOldFirmware(t *testing.T) {
+	chip := newFakeChip(t, abi.SnpPolicy{SMT: true})
+	policy := chip.policy()
+	policy.Firmware = map[string]kds.TCBParts{testGeneration: {SnpSpl: 1}}
+
+	wantRejected(t, chip.attest(t), policy, "TCB")
+}
+
+func TestSNPRejectsGenerationWithoutFirmwareMinimum(t *testing.T) {
+	chip := newFakeChip(t, abi.SnpPolicy{SMT: true})
+	policy := chip.policy()
+	policy.Firmware = map[string]kds.TCBParts{"Turin": {}}
+
+	wantRejected(t, chip.attest(t), policy, "no firmware minimum")
 }

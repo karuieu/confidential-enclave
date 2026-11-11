@@ -88,7 +88,8 @@ go run ./cmd/verify -url http://127.0.0.1:5001 -insecure-dev
 2. The report commits to the fresh nonce the verifier just sent and to the
    enclave's public key.
 3. The guest policy forbids debugging and migration.
-4. The launch measurement is one of the values in `measurements.json`.
+4. The processor firmware is not older than the minimum for its generation.
+5. The launch measurement is one of the values in `measurements.json`.
 
 Only then does it print the enclave's public key.
 

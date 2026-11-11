@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bytes"
+	"crypto/ecdh"
+	"crypto/rand"
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +14,22 @@ import (
 	"karui/enclave/internal/attest"
 	"karui/enclave/internal/server"
 )
+
+func newKey(t *testing.T) *ecdh.PrivateKey {
+	t.Helper()
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+// relayedEvidence serves another enclave's evidence without holding its key.
+type relayedEvidence struct{ publicKey []byte }
+
+func (r relayedEvidence) Attest(nonce, _ []byte) (attest.Evidence, error) {
+	return attest.Dev{}.Attest(nonce, r.publicKey)
+}
 
 func writeFile(t *testing.T, content string) string {
 	t.Helper()
@@ -46,8 +65,8 @@ func TestReadMeasurementsRejectsUnusableFiles(t *testing.T) {
 }
 
 func TestRunAgainstDevEnclave(t *testing.T) {
-	publicKey := []byte("0123456789abcdef0123456789abcdef")
-	enclave := httptest.NewServer(server.New(attest.Dev{}, publicKey))
+	key := newKey(t)
+	enclave := httptest.NewServer(server.New(attest.Dev{}, key, nil))
 	defer enclave.Close()
 
 	if _, err := run(enclave.URL, "", false); err == nil {
@@ -57,13 +76,13 @@ func TestRunAgainstDevEnclave(t *testing.T) {
 	if err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if string(verified.PublicKey) != string(publicKey) {
-		t.Errorf("public key = %q, want %q", verified.PublicKey, publicKey)
+	if !bytes.Equal(verified.PublicKey, key.PublicKey().Bytes()) {
+		t.Errorf("public key = %x, want %x", verified.PublicKey, key.PublicKey().Bytes())
 	}
 }
 
 func TestRunDoesNotFollowRedirects(t *testing.T) {
-	enclave := httptest.NewServer(server.New(attest.Dev{}, nil))
+	enclave := httptest.NewServer(server.New(attest.Dev{}, newKey(t), nil))
 	defer enclave.Close()
 	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, enclave.URL+r.URL.RequestURI(), http.StatusFound)
@@ -72,5 +91,14 @@ func TestRunDoesNotFollowRedirects(t *testing.T) {
 
 	if _, err := run(redirector.URL, "", true); err == nil {
 		t.Fatal("followed a redirect to another enclave")
+	}
+}
+
+func TestRunRejectsRelayedEvidence(t *testing.T) {
+	impostor := httptest.NewServer(server.New(relayedEvidence{publicKey: newKey(t).PublicKey().Bytes()}, newKey(t), nil))
+	defer impostor.Close()
+
+	if _, err := run(impostor.URL, "", true); err == nil {
+		t.Fatal("accepted an address that does not hold the attested key")
 	}
 }

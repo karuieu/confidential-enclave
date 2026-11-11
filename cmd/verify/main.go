@@ -2,6 +2,8 @@
 package main
 
 import (
+	"bytes"
+	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -17,11 +19,13 @@ import (
 	"github.com/google/logger"
 
 	"karui/enclave/internal/attest"
+	"karui/enclave/internal/channel"
+	"karui/enclave/internal/server"
 )
 
 const (
 	requestTimeout  = 15 * time.Second
-	maxEvidenceSize = 64 << 10
+	maxResponseSize = 64 << 10
 )
 
 func main() {
@@ -56,32 +60,96 @@ func run(url, measurementsPath string, insecureDev bool) (attest.Verified, error
 		}
 		policy.Measurements = measurements
 	}
-	evidence, err := fetchEvidence(url, policy.Nonce)
+	enclave := enclaveClient{baseURL: strings.TrimRight(url, "/"), http: newHTTPClient()}
+	evidence, err := enclave.fetchEvidence(policy.Nonce)
 	if err != nil {
 		return attest.Verified{}, err
 	}
-	return attest.Verify(evidence, policy)
+	verified, err := attest.Verify(evidence, policy)
+	if err != nil {
+		return attest.Verified{}, err
+	}
+	// The evidence could have been relayed from the real enclave. An answer
+	// over the sealed channel shows this address reaches the key's holder.
+	if err := enclave.ping(verified.PublicKey); err != nil {
+		return attest.Verified{}, fmt.Errorf("sealed channel: %w", err)
+	}
+	return verified, nil
 }
 
-func fetchEvidence(baseURL string, nonce []byte) (attest.Evidence, error) {
-	client := &http.Client{
+type enclaveClient struct {
+	baseURL string
+	http    *http.Client
+}
+
+func newHTTPClient() *http.Client {
+	return &http.Client{
 		Timeout: requestTimeout,
 		// A redirect could point the check at a different, honest enclave.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	res, err := client.Get(strings.TrimRight(baseURL, "/") + "/attestation?nonce=" + hex.EncodeToString(nonce))
+}
+
+func (c enclaveClient) fetchEvidence(nonce []byte) (attest.Evidence, error) {
+	res, err := c.http.Get(c.baseURL + "/attestation?nonce=" + hex.EncodeToString(nonce))
 	if err != nil {
 		return attest.Evidence{}, fmt.Errorf("fetch attestation: %w", err)
 	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return attest.Evidence{}, fmt.Errorf("fetch attestation: status %d", res.StatusCode)
-	}
 	var evidence attest.Evidence
-	if err := json.NewDecoder(io.LimitReader(res.Body, maxEvidenceSize)).Decode(&evidence); err != nil {
-		return attest.Evidence{}, fmt.Errorf("decode attestation: %w", err)
+	if err := decodeResponse(res, &evidence); err != nil {
+		return attest.Evidence{}, fmt.Errorf("fetch attestation: %w", err)
 	}
 	return evidence, nil
+}
+
+func (c enclaveClient) ping(publicKey []byte) error {
+	enclaveKey, err := ecdh.X25519().NewPublicKey(publicKey)
+	if err != nil {
+		return fmt.Errorf("read enclave key: %w", err)
+	}
+	call, err := json.Marshal(server.Call{Method: server.MethodPing})
+	if err != nil {
+		return err
+	}
+	request, replyKey, err := channel.Seal(enclaveKey, call)
+	if err != nil {
+		return err
+	}
+	body, err := json.Marshal(request)
+	if err != nil {
+		return err
+	}
+	res, err := c.http.Post(c.baseURL+"/channel", "application/json", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	var reply channel.Reply
+	if err := decodeResponse(res, &reply); err != nil {
+		return err
+	}
+	answer, err := replyKey.Open(reply)
+	if err != nil {
+		return err
+	}
+	var result server.Result
+	if err := json.Unmarshal(answer, &result); err != nil {
+		return fmt.Errorf("decode result: %w", err)
+	}
+	if result.Error != "" {
+		return errors.New(result.Error)
+	}
+	return nil
+}
+
+func decodeResponse(res *http.Response, into any) error {
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("status %d", res.StatusCode)
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, maxResponseSize)).Decode(into); err != nil {
+		return fmt.Errorf("decode response: %w", err)
+	}
+	return nil
 }
 
 // readMeasurements reads the launch measurements of the accepted builds.
@@ -118,4 +186,5 @@ func printVerified(verified attest.Verified) {
 	if len(verified.Measurement) > 0 {
 		fmt.Println("measurement:", hex.EncodeToString(verified.Measurement))
 	}
+	fmt.Println("channel:     sealed ping answered")
 }

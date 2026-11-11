@@ -6,6 +6,8 @@ package boot
 
 import (
 	"bufio"
+	"crypto/ed25519"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -32,6 +34,8 @@ const (
 type Settings struct {
 	Address net.IP
 	Gateway net.IP
+	// BackendKey is the key the Karui backend signs forwarded requests with.
+	BackendKey ed25519.PublicKey
 	// Dev marks an image built for a VM without SEV-SNP.
 	Dev bool
 }
@@ -102,12 +106,17 @@ func ParseSettings(cmdline string) (Settings, error) {
 			settings.Address = net.ParseIP(value).To4()
 		case "karui.gw":
 			settings.Gateway = net.ParseIP(value).To4()
+		case "karui.backend":
+			settings.BackendKey, _ = hex.DecodeString(value)
 		case "karui.dev":
 			settings.Dev = true
 		}
 	}
 	if settings.Address == nil || settings.Gateway == nil {
 		return Settings{}, errors.New("kernel command line needs karui.ip and karui.gw as IPv4 addresses")
+	}
+	if len(settings.BackendKey) != ed25519.PublicKeySize {
+		return Settings{}, errors.New("kernel command line needs karui.backend as a hex Ed25519 public key")
 	}
 	return settings, nil
 }

@@ -14,6 +14,9 @@ and proves through SEV-SNP attestation which code holds that key.
 | `cmd/enclave` | the program measured into the VM image |
 | `cmd/verify` | checks a running enclave against the measurements of accepted builds |
 | `internal/attest` | producing and verifying attestation evidence |
+| `internal/channel` | encryption of requests to the attested key and of the replies |
+| `internal/backendauth` | the backend's signature on forwarded requests |
+| `internal/keys` | the users' feature keys, held in memory |
 | `internal/boot` | mounts, drivers and network when the program is the VM's init process |
 | `internal/server` | the enclave's HTTP surface |
 | `build/` | the reproducible boot image build |
@@ -24,14 +27,14 @@ Outside a confidential VM there is no attestation, so `-dev` serves unsigned
 evidence. The verifier refuses it unless told otherwise.
 
 ```sh
-go run ./cmd/enclave -dev
+go run ./cmd/enclave -dev -backend-key <hex>
 go run ./cmd/verify -url http://127.0.0.1:5000 -insecure-dev
 ```
 
 ## Build the boot image
 
 ```sh
-build/build.sh --ip <address> --gateway <address>
+build/build.sh --ip <address> --gateway <address> --backend-key <hex>
 ```
 
 It builds the commit at `HEAD` and writes `out/enclave.efi` and
@@ -42,8 +45,8 @@ for a throwaway build).
 `enclave.efi` is a Unified Kernel Image: a Debian kernel, the drivers for the
 network card and the attestation device, and the program as the only process.
 Once its drivers are loaded the program forbids loading more, so no code from
-outside the image can enter the kernel. The VM's address and gateway go into the kernel command line, so they are
-measured too; the address is a /32 and the gateway may sit outside it.
+outside the image can enter the kernel. The VM's address and gateway and the backend's public key go into the kernel
+command line, so they are measured too; the address is a /32 and the gateway may sit outside it.
 
 Two builds of the same commit with the same arguments give the same file. The
 inputs are pinned: base images by digest, Go modules by `go.sum`, Debian
@@ -75,7 +78,7 @@ go run ./cmd/verify -url http://<address>:5000 -measurements out/measurements.js
 `--dev` builds an image that serves unsigned evidence, for a local VM:
 
 ```sh
-build/build.sh --ip 10.0.2.15 --gateway 10.0.2.2 --dev --dirty
+build/build.sh --ip 10.0.2.15 --gateway 10.0.2.2 --backend-key <hex> --dev --dirty
 qemu-system-x86_64 -enable-kvm -cpu host -m 2G -bios /usr/share/edk2/x64/OVMF.4m.fd \
   -kernel out/enclave.efi -display none -serial stdio \
   -netdev user,id=n,hostfwd=tcp:127.0.0.1:5001-:5000 -device virtio-net-pci,netdev=n
@@ -92,7 +95,34 @@ go run ./cmd/verify -url http://127.0.0.1:5001 -insecure-dev
 4. The processor firmware is not older than the minimum for its generation.
 5. The launch measurement is one of the values in `measurements.json`.
 
+6. The enclave answers a ping sealed to that public key, so the address
+   checked is the one that holds the key.
+
 Only then does it print the enclave's public key.
+
+## The sealed channel
+
+`POST /channel` takes a request encrypted to the attested public key (HPKE,
+RFC 9180: X25519, HKDF-SHA256, AES-256-GCM) and answers encrypted to the
+sender, so neither the host nor anything on the way reads either.
+
+| Call | What it does |
+|---|---|
+| `ping` | proves the enclave holds the attested key |
+| `provision` | hands the enclave one of a user's feature keys (`tasks`, `connectors`) and returns the key's ID |
+| `provisioned` | says whether the enclave still holds a key |
+
+`ping` is open to anyone. The other calls are answered only when the Karui
+backend signed the request for a signed-in account (Ed25519 over the account,
+the time and the body, in `X-Karui-*` headers; `internal/backendauth`). The
+backend's public key is `-backend-key`. The backend says who is asking and
+nothing more: it cannot read the request, and an account holds at most one
+key per feature, so a stranger cannot fill the enclave's memory.
+
+A user's feature keys are made in the browser, one per feature, the first time
+the feature is used; the key that protects the account never reaches the
+enclave. Keys live only in memory, so after a restart each browser provisions
+them again.
 
 ## Checks
 

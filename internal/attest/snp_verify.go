@@ -34,6 +34,8 @@ func verifySNP(document []byte, policy Policy) (Verified, error) {
 	options := policy.SNP
 	if options == nil {
 		options = verify.DefaultOptions()
+		// Refuses a chip key or signing key that AMD has revoked.
+		options.CheckRevocations = true
 	}
 	// Checks the report signature and its chain up to the AMD root; a missing
 	// chip certificate is fetched from AMD.

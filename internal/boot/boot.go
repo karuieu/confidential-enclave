@@ -61,6 +61,9 @@ func Prepare() (Settings, error) {
 	if err := unix.Mount("configfs", configfsDir, "configfs", 0, ""); err != nil {
 		return Settings{}, fmt.Errorf("mount %s: %w", configfsDir, err)
 	}
+	if err := lockKernel(); err != nil {
+		return Settings{}, err
+	}
 	cmdline, err := os.ReadFile("/proc/cmdline")
 	if err != nil {
 		return Settings{}, fmt.Errorf("read kernel command line: %w", err)
@@ -73,6 +76,21 @@ func Prepare() (Settings, error) {
 		return Settings{}, err
 	}
 	return settings, nil
+}
+
+// lockKernel closes the ways to put new code into the running kernel. The
+// image carries every driver it needs, so anything loaded later would come
+// from outside the measurement.
+func lockKernel() error {
+	for _, sysctl := range []string{
+		"/proc/sys/kernel/modules_disabled",
+		"/proc/sys/kernel/kexec_load_disabled",
+	} {
+		if err := os.WriteFile(sysctl, []byte("1"), 0); err != nil {
+			return fmt.Errorf("lock kernel: %w", err)
+		}
+	}
+	return nil
 }
 
 func ParseSettings(cmdline string) (Settings, error) {

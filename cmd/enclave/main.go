@@ -17,7 +17,14 @@ import (
 	"karui/enclave/internal/server"
 )
 
-const readHeaderTimeout = 10 * time.Second
+// The server is reachable from the whole internet and answers only small
+// requests, so slow or oversized ones are cut off.
+const (
+	readTimeout    = 10 * time.Second
+	writeTimeout   = 30 * time.Second
+	idleTimeout    = 60 * time.Second
+	maxHeaderBytes = 8 << 10
+)
 
 const (
 	initProcessID    = 1
@@ -71,8 +78,11 @@ func run(dev bool, listen string) error {
 	slog.Info("enclave listening", "address", listener.Addr().String(), "dev", dev)
 
 	srv := &http.Server{
-		Handler:           server.New(attester, key.PublicKey().Bytes()),
-		ReadHeaderTimeout: readHeaderTimeout,
+		Handler:        server.New(attester, key.PublicKey().Bytes()),
+		ReadTimeout:    readTimeout,
+		WriteTimeout:   writeTimeout,
+		IdleTimeout:    idleTimeout,
+		MaxHeaderBytes: maxHeaderBytes,
 	}
 	return srv.Serve(listener)
 }

@@ -41,7 +41,8 @@ for a throwaway build).
 
 `enclave.efi` is a Unified Kernel Image: a Debian kernel, the drivers for the
 network card and the attestation device, and the program as the only process.
-The VM's address and gateway go into the kernel command line, so they are
+Once its drivers are loaded the program forbids loading more, so no code from
+outside the image can enter the kernel. The VM's address and gateway go into the kernel command line, so they are
 measured too; the address is a /32 and the gateway may sit outside it.
 
 Two builds of the same commit with the same arguments give the same file. The
@@ -83,8 +84,8 @@ go run ./cmd/verify -url http://127.0.0.1:5001 -insecure-dev
 
 ## What the verifier checks
 
-1. The report is signed by the chip's key, and that key's certificate chain
-   ends at the AMD root for the processor generation.
+1. The report is signed by the chip's key, that key's certificate chain ends
+   at the AMD root for the processor generation, and AMD has revoked none of it.
 2. The report commits to the fresh nonce the verifier just sent and to the
    enclave's public key.
 3. The guest policy forbids debugging and migration.

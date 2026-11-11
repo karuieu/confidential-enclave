@@ -66,3 +66,16 @@ func TestAttestationFailureIsNotLeaked(t *testing.T) {
 		t.Error("internal error text reached the client")
 	}
 }
+
+func TestAttestationIsRateLimited(t *testing.T) {
+	handler := New(attest.Dev{}, nil)
+	target := "/attestation?nonce=" + hex.EncodeToString(make([]byte, attest.NonceSize))
+
+	limited := false
+	for range attestationBurst + 1 {
+		limited = get(t, handler, target).Code == http.StatusTooManyRequests
+	}
+	if !limited {
+		t.Error("a burst above the limit was served")
+	}
+}

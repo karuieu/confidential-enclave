@@ -28,18 +28,18 @@ func TestSignedRequestNamesItsAccount(t *testing.T) {
 	public, private := newKeys(t)
 	header := Sign(private, "account-1", testBody, testNow)
 
-	account, err := Account(public, header, testBody, testNow.Add(time.Minute))
+	caller, err := Identify(public, header, testBody, testNow.Add(time.Minute))
 	if err != nil {
-		t.Fatalf("Account: %v", err)
+		t.Fatalf("Identify: %v", err)
 	}
-	if account != "account-1" {
-		t.Errorf("account = %q", account)
+	if caller != (Caller{Account: "account-1"}) {
+		t.Errorf("caller = %+v", caller)
 	}
 }
 
 func TestUnsignedRequestIsToldApart(t *testing.T) {
 	public, _ := newKeys(t)
-	if _, err := Account(public, http.Header{}, testBody, testNow); !errors.Is(err, ErrUnsigned) {
+	if _, err := Identify(public, http.Header{}, testBody, testNow); !errors.Is(err, ErrUnsigned) {
 		t.Errorf("err = %v, want ErrUnsigned", err)
 	}
 }
@@ -76,7 +76,7 @@ func TestSignatureDoesNotCarryOver(t *testing.T) {
 		}(), testBody, testNow},
 	}
 	for name, c := range cases {
-		if _, err := Account(c.key, c.header, c.body, c.now); err == nil || errors.Is(err, ErrUnsigned) {
+		if _, err := Identify(c.key, c.header, c.body, c.now); err == nil || errors.Is(err, ErrUnsigned) {
 			t.Errorf("%s: err = %v, want a rejection", name, err)
 		}
 	}
@@ -88,6 +88,41 @@ func TestSignatureMatchesTheBackendsVector(t *testing.T) {
 	const want = "n2PEjNZZAve46EZclX6G2xBttbRwdz3mAx9TZwXrxosu8waHZbyfI9ufKTE2I1zKrwKHGn61ThiDjMX2zaLmAQ=="
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{1}, ed25519.SeedSize))
 	header := Sign(key, "account-1", []byte(`{"sealed":true}`), time.Unix(1700000000, 0))
+	if got := header.Get(HeaderSignature); got != want {
+		t.Errorf("signature = %s, want %s", got, want)
+	}
+}
+
+func TestBackendsOwnRequestIsToldFromAnAccounts(t *testing.T) {
+	public, private := newKeys(t)
+
+	caller, err := Identify(public, SignOwn(private, testBody, testNow), testBody, testNow)
+	if err != nil {
+		t.Fatalf("Identify: %v", err)
+	}
+	if caller != (Caller{Backend: true}) {
+		t.Errorf("caller = %+v", caller)
+	}
+
+	// A request forwarded for an account does not become the backend's own
+	// when the account is taken off it, nor the other way round.
+	forwarded := Sign(private, "account-1", testBody, testNow)
+	forwarded.Del(HeaderAccount)
+	if _, err := Identify(public, forwarded, testBody, testNow); err == nil {
+		t.Error("an account's request passed for the backend's own")
+	}
+	own := SignOwn(private, testBody, testNow)
+	own.Set(HeaderAccount, "account-1")
+	if _, err := Identify(public, own, testBody, testNow); err == nil {
+		t.Error("the backend's own request passed for an account's")
+	}
+}
+
+// The backend signs its own requests with its copy of this format too.
+func TestOwnSignatureMatchesTheBackendsVector(t *testing.T) {
+	const want = "cp9lFoLAWFthc7rPQp/wCb66apCRCM01qwqalhMVF5J/mI6wNmK9W/cri5+VBpIY726d82kAd8FBRrC2j1amCw=="
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{1}, ed25519.SeedSize))
+	header := SignOwn(key, []byte(`{"sealed":true}`), time.Unix(1700000000, 0))
 	if got := header.Get(HeaderSignature); got != want {
 		t.Errorf("signature = %s, want %s", got, want)
 	}

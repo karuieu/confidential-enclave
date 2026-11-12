@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"karui/enclave/internal/apps"
 	"karui/enclave/internal/attest"
 	"karui/enclave/internal/backendauth"
 	"karui/enclave/internal/channel"
@@ -47,6 +48,13 @@ const (
 	// MethodRelay sends a connector's request to its server; the params are
 	// a relay.Request and the value a relay.Response.
 	MethodRelay = "relay"
+	// MethodToken trades a sign-in code or a refresh token for an app's
+	// tokens; the params are an apps.TokenRequest and the value a
+	// relay.Response.
+	MethodToken = "token"
+	// MethodApps hands the enclave the secrets of Karui's registered apps;
+	// the params are an apps.Config. Only the backend may call it.
+	MethodApps = "apps"
 )
 
 // Call is the plaintext of a sealed request.
@@ -80,7 +88,8 @@ type Result struct {
 func New(attester attest.Attester, key *ecdh.PrivateKey, backendKey ed25519.PublicKey) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /attestation", attestationHandler(attester, key.PublicKey().Bytes()))
-	calls := calls{store: keys.NewStore(), sessions: sessions.NewStore(), relay: relay.New(relay.IsPublicHTTPS)}
+	connectors := relay.New(relay.IsPublicHTTPS)
+	calls := calls{store: keys.NewStore(), sessions: sessions.NewStore(), relay: connectors, apps: apps.NewStore(connectors)}
 	mux.Handle("POST /channel", channelHandler(key, backendKey, calls))
 	return mux
 }
@@ -114,7 +123,7 @@ func channelHandler(key *ecdh.PrivateKey, backendKey ed25519.PublicKey, calls ca
 			http.Error(w, "sealed request is too large", http.StatusRequestEntityTooLarge)
 			return
 		}
-		account, err := backendauth.Account(backendKey, r.Header, body, time.Now())
+		signer, err := backendauth.Identify(backendKey, r.Header, body, time.Now())
 		if err != nil && !errors.Is(err, backendauth.ErrUnsigned) {
 			http.Error(w, "backend signature rejected", http.StatusUnauthorized)
 			return
@@ -131,7 +140,7 @@ func channelHandler(key *ecdh.PrivateKey, backendKey ed25519.PublicKey, calls ca
 		}
 		// From here on the answer is sealed too: an error tells the caller
 		// about its own request, and nobody else should learn it.
-		answer, err := json.Marshal(calls.handle(r.Context(), caller{account: account, request: request.Encapsulation}, plaintext))
+		answer, err := json.Marshal(calls.handle(r.Context(), caller{Caller: signer, request: request.Encapsulation}, plaintext))
 		if err != nil {
 			slog.Error("encode result", "error", err)
 			http.Error(w, "internal error", http.StatusInternalServerError)
@@ -152,12 +161,13 @@ type calls struct {
 	store    *keys.Store
 	sessions *sessions.Store
 	relay    *relay.Relay
+	apps     *apps.Store
 }
 
 // caller is who sent a sealed request and which request it is.
 type caller struct {
-	// account is empty when the backend did not sign the request.
-	account string
+	// Caller is empty when the backend did not sign the request.
+	backendauth.Caller
 	// request is the sealed request's one-time public key.
 	request []byte
 }
@@ -174,22 +184,32 @@ func (c calls) handle(ctx context.Context, from caller, plaintext []byte) Result
 	if call.Method == MethodPing {
 		return Result{Value: "pong"}
 	}
-	if from.account == "" {
-		return Result{Error: "call needs a request signed by the backend"}
+	// The secrets are the backend's to hand over and nobody else's. Handing
+	// them over twice changes nothing, so this call needs no session.
+	if call.Method == MethodApps {
+		if !from.Backend {
+			return Result{Error: "only the backend sets the apps"}
+		}
+		return setApps(c.apps, call.Params)
+	}
+	if from.Account == "" {
+		return Result{Error: "call needs a request signed by the backend for an account"}
 	}
 	if call.Method == MethodSession {
-		return openSession(c.sessions, from.account)
+		return openSession(c.sessions, from.Account)
 	}
-	if err := c.sessions.Use(from.account, call.Session, from.request); err != nil {
+	if err := c.sessions.Use(from.Account, call.Session, from.request); err != nil {
 		return Result{Error: err.Error()}
 	}
 	switch call.Method {
 	case MethodProvision:
-		return provision(c.store, from.account, call.Params)
+		return provision(c.store, from.Account, call.Params)
 	case MethodProvisioned:
-		return provisioned(c.store, from.account, call.Params)
+		return provisioned(c.store, from.Account, call.Params)
 	case MethodRelay:
 		return c.forward(ctx, call.Params)
+	case MethodToken:
+		return c.exchange(ctx, call.Params)
 	default:
 		return Result{Error: "unknown method"}
 	}
@@ -231,6 +251,29 @@ func (c calls) forward(ctx context.Context, raw json.RawMessage) Result {
 		return Result{Error: "malformed params"}
 	}
 	response, err := c.relay.Forward(ctx, request)
+	if err != nil {
+		return Result{Error: err.Error()}
+	}
+	return Result{Value: response}
+}
+
+func setApps(store *apps.Store, raw json.RawMessage) Result {
+	var config apps.Config
+	if err := json.Unmarshal(raw, &config); err != nil {
+		return Result{Error: "malformed params"}
+	}
+	if err := store.Set(config); err != nil {
+		return Result{Error: err.Error()}
+	}
+	return Result{Value: len(config.Apps)}
+}
+
+func (c calls) exchange(ctx context.Context, raw json.RawMessage) Result {
+	var request apps.TokenRequest
+	if err := json.Unmarshal(raw, &request); err != nil {
+		return Result{Error: "malformed params"}
+	}
+	response, err := c.apps.Exchange(ctx, request)
 	if err != nil {
 		return Result{Error: err.Error()}
 	}

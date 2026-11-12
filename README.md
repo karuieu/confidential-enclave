@@ -20,6 +20,7 @@ that arrive encrypted to that key.
 | `internal/keys` | the users' feature keys, held in memory |
 | `internal/sessions` | answering each sealed request once |
 | `internal/relay` | sending a connector's request to its server |
+| `internal/apps` | signing users in to the apps Karui registered: the secrets and the token exchange |
 | `internal/boot` | mounts, drivers and network when the program is the VM's init process |
 | `internal/server` | the enclave's HTTP surface |
 | `build/` | the reproducible boot image build |
@@ -128,11 +129,15 @@ sender, so neither the host nor anything on the way reads either.
 | `provision` | hands the enclave one of a user's feature keys (`tasks`, `connectors`) and returns the key's ID |
 | `provisioned` | says whether the enclave still holds a key |
 | `relay` | sends a connector's request to its server and returns the answer |
+| `token` | trades a sign-in code or a refresh token for an app's tokens, with the app's client secret |
+| `apps` | hands the enclave the client secrets of Karui's registered apps |
 
 `ping` is open to anyone. The other calls are answered only when the Karui
 backend signed the request for a signed-in account (Ed25519 over the account,
 the time and the body, in `X-Karui-*` headers; `internal/backendauth`). The
-backend's public key is `-backend-key`. The backend says who is asking and
+backend's public key is `-backend-key`. `apps` is the one call the backend
+makes for itself, signed without an account under another label, so no
+account can pass for it. The backend says who is asking and
 nothing more: it cannot read the request, and an account holds at most one
 key per feature, so a stranger cannot fill the enclave's memory.
 
@@ -150,6 +155,14 @@ public addresses on port 443, with the headers an MCP client or an OAuth
 sign-in needs, and without following redirects. It keeps and logs nothing.
 The certificate roots are compiled into the program. The DNS server and the
 host see which server is called; the certificate decides who is reached.
+
+GitHub, Google, Asana, HubSpot and Slack sign users in only through an app
+Karui registered, which has a client secret. `token` makes that exchange
+inside the enclave, to a token address fixed in the program, so the user's
+tokens are seen by their browser and nobody else. The secrets are not in the
+image, which is public: the backend verifies the enclave's attestation and
+seals them to it with `apps`, again after every restart. Until then `token`
+answers that the app is not set up.
 
 A user's feature keys are made in the browser, one per feature, the first time
 the feature is used; the key that protects the account never reaches the

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"karui/enclave/internal/apps"
 	"karui/enclave/internal/attest"
 	"karui/enclave/internal/backendauth"
 	"karui/enclave/internal/channel"
@@ -36,7 +37,11 @@ func newKey(t *testing.T) *ecdh.PrivateKey {
 	return key
 }
 
-const testAccount = "account-1"
+const (
+	testAccount = "account-1"
+	// asBackend sends a request as the backend's own, not for an account.
+	asBackend = "\x00backend"
+)
 
 var testBackendPublic, testBackendPrivate, _ = ed25519.GenerateKey(rand.Reader)
 
@@ -53,7 +58,7 @@ func call(t *testing.T, handler http.Handler, key *ecdh.PublicKey, method string
 func callAs(t *testing.T, handler http.Handler, key *ecdh.PublicKey, account, method string, params any) Result {
 	t.Helper()
 	session := ""
-	if account != "" && method != MethodPing && method != MethodSession {
+	if account != "" && account != asBackend && method != MethodPing && method != MethodSession {
 		session = newSession(t, handler, key, account)
 	}
 	body, replyKey := seal(t, key, Call{Method: method, Session: session, Params: marshal(t, params)})
@@ -93,7 +98,11 @@ func seal(t *testing.T, key *ecdh.PublicKey, call Call) ([]byte, *channel.ReplyK
 func send(t *testing.T, handler http.Handler, account string, body []byte, replyKey *channel.ReplyKey) Result {
 	t.Helper()
 	httpRequest := httptest.NewRequest(http.MethodPost, "/channel", bytes.NewReader(body))
-	if account != "" {
+	switch account {
+	case "":
+	case asBackend:
+		httpRequest.Header = backendauth.SignOwn(testBackendPrivate, body, time.Now())
+	default:
 		httpRequest.Header = backendauth.Sign(testBackendPrivate, account, body, time.Now())
 	}
 	recorder := httptest.NewRecorder()
@@ -293,7 +302,7 @@ func TestRelayNeedsTheBackendsSignature(t *testing.T) {
 	handler := New(attest.Dev{}, key, testBackendPublic)
 	request := relay.Request{URL: "https://127.0.0.1/mcp"}
 
-	if result := callAs(t, handler, key.PublicKey(), "", MethodRelay, request); result.Error != "call needs a request signed by the backend" {
+	if result := callAs(t, handler, key.PublicKey(), "", MethodRelay, request); result.Error != "call needs a request signed by the backend for an account" {
 		t.Errorf("unsigned relay: %+v", result)
 	}
 	// Signed, the call reaches the relay, which refuses the loopback address.
@@ -338,7 +347,52 @@ func TestStrangerCannotOpenASession(t *testing.T) {
 	key := newKey(t)
 	body, replyKey := seal(t, key.PublicKey(), Call{Method: MethodSession})
 	result := send(t, New(attest.Dev{}, key, testBackendPublic), "", body, replyKey)
-	if result.Error != "call needs a request signed by the backend" {
+	if result.Error != "call needs a request signed by the backend for an account" {
 		t.Errorf("unsigned session: %+v", result)
+	}
+}
+
+var testApps = apps.Config{
+	RedirectURI: "https://karui.eu/connectors/callback",
+	Apps:        map[string]apps.App{"github": {ClientID: "id", ClientSecret: "secret"}},
+}
+
+func TestOnlyTheBackendSetsTheApps(t *testing.T) {
+	key := newKey(t)
+	handler := New(attest.Dev{}, key, testBackendPublic)
+
+	for name, account := range map[string]string{"a stranger": "", "an account": testAccount} {
+		if result := callAs(t, handler, key.PublicKey(), account, MethodApps, testApps); result.Error != "only the backend sets the apps" {
+			t.Errorf("%s: %+v", name, result)
+		}
+	}
+	if result := callAs(t, handler, key.PublicKey(), asBackend, MethodApps, testApps); result.Value != float64(1) {
+		t.Errorf("the backend: %+v", result)
+	}
+}
+
+func TestBackendActsForNoAccount(t *testing.T) {
+	key := newKey(t)
+	handler := New(attest.Dev{}, key, testBackendPublic)
+	for _, method := range []string{MethodSession, MethodRelay, MethodToken, MethodProvision} {
+		if result := callAs(t, handler, key.PublicKey(), asBackend, method, nil); result.Error != "call needs a request signed by the backend for an account" {
+			t.Errorf("%s: %+v", method, result)
+		}
+	}
+}
+
+func TestTokenExchangeNeedsTheAppsSecret(t *testing.T) {
+	key := newKey(t)
+	handler := New(attest.Dev{}, key, testBackendPublic)
+	// A grant the enclave refuses, so the test never reaches out to GitHub:
+	// the refusal comes only once the app is known.
+	request := apps.TokenRequest{App: "github", GrantType: "client_credentials"}
+
+	if result := call(t, handler, key.PublicKey(), MethodToken, request); result.Error != apps.ErrUnknownApp.Error() {
+		t.Errorf("before the backend handed over: %+v", result)
+	}
+	callAs(t, handler, key.PublicKey(), asBackend, MethodApps, testApps)
+	if result := call(t, handler, key.PublicKey(), MethodToken, request); result.Error != apps.ErrInvalidRequest.Error() {
+		t.Errorf("after the backend handed over: %+v", result)
 	}
 }

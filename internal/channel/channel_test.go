@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ecdh"
 	"crypto/rand"
+	"encoding/base64"
 	"testing"
 )
 
@@ -113,5 +114,48 @@ func TestReplyRejectsTampering(t *testing.T) {
 	reply.Nonce = nil
 	if _, err := callerKey.Open(reply); err == nil {
 		t.Error("opened a reply without a nonce")
+	}
+}
+
+// The app seals with its own HPKE (karui-webclient, lib/enclave/karuiChannel.ts).
+// Both repos pin the same vector, so neither drifts alone: the request is what
+// the app seals with the one-time key 0x21..0x40, the reply what the enclave
+// answered.
+func TestChannelMatchesTheAppsVector(t *testing.T) {
+	const (
+		encapsulation   = "WGmv9FBUlzLLqu1eXfmzCm2jHLDldCutWtShp2jxpns="
+		ciphertext      = "Xry5lPKp8hvCuL7ddIyeB9nuZ5GB/gQI3+TYlrLW7h5u"
+		replyNonce      = "i8fd9wQq17R+FerB"
+		replyCiphertext = "4Wb9dp6ruWobIykE0Lw1vKVmgz57SGMUOiQd8w3YPB8="
+	)
+	decode := func(encoded string) []byte {
+		decoded, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return decoded
+	}
+	secret := make([]byte, 32)
+	for i := range secret {
+		secret[i] = byte(i + 1)
+	}
+	key, err := ecdh.X25519().NewPrivateKey(secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	plaintext, replyKey, err := Open(key, Request{Encapsulation: decode(encapsulation), Ciphertext: decode(ciphertext)})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if string(plaintext) != `{"method":"ping"}` {
+		t.Errorf("request = %s", plaintext)
+	}
+	answer, err := replyKey.Open(Reply{Nonce: decode(replyNonce), Ciphertext: decode(replyCiphertext)})
+	if err != nil {
+		t.Fatalf("open reply: %v", err)
+	}
+	if string(answer) != `{"value":"pong"}` {
+		t.Errorf("reply = %s", answer)
 	}
 }

@@ -17,6 +17,8 @@ import (
 	"karui/enclave/internal/backendauth"
 	"karui/enclave/internal/channel"
 	"karui/enclave/internal/keys"
+	"karui/enclave/internal/relay"
+	"karui/enclave/internal/sessions"
 )
 
 type failingAttester struct{}
@@ -46,25 +48,50 @@ func call(t *testing.T, handler http.Handler, key *ecdh.PublicKey, method string
 }
 
 // callAs is call for a chosen account; an empty account sends the request
-// without the backend's signature, as a stranger would.
+// without the backend's signature, as a stranger would. A signed call runs
+// in a session of its own.
 func callAs(t *testing.T, handler http.Handler, key *ecdh.PublicKey, account, method string, params any) Result {
 	t.Helper()
-	rawParams, err := json.Marshal(params)
+	session := ""
+	if account != "" && method != MethodPing && method != MethodSession {
+		session = newSession(t, handler, key, account)
+	}
+	body, replyKey := seal(t, key, Call{Method: method, Session: session, Params: marshal(t, params)})
+	return send(t, handler, account, body, replyKey)
+}
+
+func newSession(t *testing.T, handler http.Handler, key *ecdh.PublicKey, account string) string {
+	t.Helper()
+	body, replyKey := seal(t, key, Call{Method: MethodSession})
+	id, ok := send(t, handler, account, body, replyKey).Value.(string)
+	if !ok || id == "" {
+		t.Fatal("no session was opened")
+	}
+	return id
+}
+
+func marshal(t *testing.T, value any) []byte {
+	t.Helper()
+	encoded, err := json.Marshal(value)
 	if err != nil {
 		t.Fatal(err)
 	}
-	plaintext, err := json.Marshal(Call{Method: method, Params: rawParams})
+	return encoded
+}
+
+func seal(t *testing.T, key *ecdh.PublicKey, call Call) ([]byte, *channel.ReplyKey) {
+	t.Helper()
+	request, replyKey, err := channel.Seal(key, marshal(t, call))
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, replyKey, err := channel.Seal(key, plaintext)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := json.Marshal(request)
-	if err != nil {
-		t.Fatal(err)
-	}
+	return marshal(t, request), replyKey
+}
+
+// send posts a sealed request, signed by the backend for the account unless
+// the account is empty, and returns the opened result.
+func send(t *testing.T, handler http.Handler, account string, body []byte, replyKey *channel.ReplyKey) Result {
+	t.Helper()
 	httpRequest := httptest.NewRequest(http.MethodPost, "/channel", bytes.NewReader(body))
 	if account != "" {
 		httpRequest.Header = backendauth.Sign(testBackendPrivate, account, body, time.Now())
@@ -258,5 +285,60 @@ func TestChannelRejectsForgedBackendSignature(t *testing.T) {
 	New(attest.Dev{}, key, testBackendPublic).ServeHTTP(recorder, httpRequest)
 	if recorder.Code != http.StatusUnauthorized {
 		t.Errorf("status = %d, want 401", recorder.Code)
+	}
+}
+
+func TestRelayNeedsTheBackendsSignature(t *testing.T) {
+	key := newKey(t)
+	handler := New(attest.Dev{}, key, testBackendPublic)
+	request := relay.Request{URL: "https://127.0.0.1/mcp"}
+
+	if result := callAs(t, handler, key.PublicKey(), "", MethodRelay, request); result.Error != "call needs a request signed by the backend" {
+		t.Errorf("unsigned relay: %+v", result)
+	}
+	// Signed, the call reaches the relay, which refuses the loopback address.
+	if result := call(t, handler, key.PublicKey(), MethodRelay, request); result.Error != relay.ErrBlocked.Error() {
+		t.Errorf("signed relay: %+v", result)
+	}
+}
+
+func TestSealedRequestIsAnsweredOnce(t *testing.T) {
+	key := newKey(t)
+	handler := New(attest.Dev{}, key, testBackendPublic)
+	session := newSession(t, handler, key.PublicKey(), testAccount)
+	params := marshal(t, relay.Request{URL: "https://127.0.0.1/mcp"})
+	body, replyKey := seal(t, key.PublicKey(), Call{Method: MethodRelay, Session: session, Params: params})
+
+	if result := send(t, handler, testAccount, body, replyKey); result.Error != relay.ErrBlocked.Error() {
+		t.Fatalf("first time: %+v", result)
+	}
+	if result := send(t, handler, testAccount, body, replyKey); result.Error != sessions.ErrRepeated.Error() {
+		t.Errorf("sent again: %+v", result)
+	}
+}
+
+func TestCallsNeedASession(t *testing.T) {
+	key := newKey(t)
+	handler := New(attest.Dev{}, key, testBackendPublic)
+	session := newSession(t, handler, key.PublicKey(), testAccount)
+	params := marshal(t, relay.Request{URL: "https://127.0.0.1/mcp"})
+
+	for name, attempt := range map[string]struct{ account, session string }{
+		"no session":                {testAccount, ""},
+		"another account's session": {"account-2", session},
+	} {
+		body, replyKey := seal(t, key.PublicKey(), Call{Method: MethodRelay, Session: attempt.session, Params: params})
+		if result := send(t, handler, attempt.account, body, replyKey); result.Error != sessions.ErrExpired.Error() {
+			t.Errorf("%s: %+v", name, result)
+		}
+	}
+}
+
+func TestStrangerCannotOpenASession(t *testing.T) {
+	key := newKey(t)
+	body, replyKey := seal(t, key.PublicKey(), Call{Method: MethodSession})
+	result := send(t, New(attest.Dev{}, key, testBackendPublic), "", body, replyKey)
+	if result.Error != "call needs a request signed by the backend" {
+		t.Errorf("unsigned session: %+v", result)
 	}
 }

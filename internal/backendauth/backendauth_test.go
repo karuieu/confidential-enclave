@@ -1,6 +1,7 @@
 package backendauth
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
 	"errors"
@@ -78,5 +79,16 @@ func TestSignatureDoesNotCarryOver(t *testing.T) {
 		if _, err := Account(c.key, c.header, c.body, c.now); err == nil || errors.Is(err, ErrUnsigned) {
 			t.Errorf("%s: err = %v, want a rejection", name, err)
 		}
+	}
+}
+
+// The backend signs with its own copy of this format (karui-backend,
+// internal/enclave). Both repos pin the same vector, so neither drifts alone.
+func TestSignatureMatchesTheBackendsVector(t *testing.T) {
+	const want = "n2PEjNZZAve46EZclX6G2xBttbRwdz3mAx9TZwXrxosu8waHZbyfI9ufKTE2I1zKrwKHGn61ThiDjMX2zaLmAQ=="
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{1}, ed25519.SeedSize))
+	header := Sign(key, "account-1", []byte(`{"sealed":true}`), time.Unix(1700000000, 0))
+	if got := header.Get(HeaderSignature); got != want {
+		t.Errorf("signature = %s, want %s", got, want)
 	}
 }

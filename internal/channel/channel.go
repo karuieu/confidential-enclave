@@ -3,8 +3,8 @@
 // memory can read either. It is HPKE (RFC 9180) in base mode with
 // DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM.
 //
-// The channel does not stop a sealed request from being sent again, so
-// whatever is carried over it has to be safe to repeat.
+// The channel does not stop a sealed request from being sent again; the
+// enclave's sessions do (internal/sessions).
 package channel
 
 import (

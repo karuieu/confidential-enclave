@@ -20,11 +20,11 @@ import (
 	"karui/enclave/internal/server"
 )
 
-// The server is reachable from the whole internet and answers only small
-// requests, so slow or oversized ones are cut off.
+// The server is reachable from the whole internet, so slow or oversized
+// requests are cut off. A reply can wait a minute for a connector's server.
 const (
 	readTimeout    = 10 * time.Second
-	writeTimeout   = 30 * time.Second
+	writeTimeout   = 75 * time.Second
 	idleTimeout    = 60 * time.Second
 	maxHeaderBytes = 8 << 10
 )

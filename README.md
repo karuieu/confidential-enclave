@@ -4,8 +4,9 @@ The part of Karui that runs inside an AMD SEV-SNP confidential VM. It will act
 for a user when their browser is closed (connectors first, scheduled tasks
 later) without the Karui servers or the hosting provider seeing the plaintext.
 
-Today it does one thing: it starts, creates a key that never leaves its memory,
-and proves through SEV-SNP attestation which code holds that key.
+Today it starts, creates a key that never leaves its memory, proves through
+SEV-SNP attestation which code holds that key, and sends connector requests
+that arrive encrypted to that key.
 
 ## Layout
 
@@ -17,6 +18,8 @@ and proves through SEV-SNP attestation which code holds that key.
 | `internal/channel` | encryption of requests to the attested key and of the replies |
 | `internal/backendauth` | the backend's signature on forwarded requests |
 | `internal/keys` | the users' feature keys, held in memory |
+| `internal/sessions` | answering each sealed request once |
+| `internal/relay` | sending a connector's request to its server |
 | `internal/boot` | mounts, drivers and network when the program is the VM's init process |
 | `internal/server` | the enclave's HTTP surface |
 | `build/` | the reproducible boot image build |
@@ -34,7 +37,7 @@ go run ./cmd/verify -url http://127.0.0.1:5000 -insecure-dev
 ## Build the boot image
 
 ```sh
-build/build.sh --ip <address> --gateway <address> --backend-key <hex>
+build/build.sh --ip <address> --gateway <address> --dns <address> --backend-key <hex>
 ```
 
 It builds the commit at `HEAD` and writes `out/enclave.efi` and
@@ -45,8 +48,9 @@ for a throwaway build).
 `enclave.efi` is a Unified Kernel Image: a Debian kernel, the drivers for the
 network card and the attestation device, and the program as the only process.
 Once its drivers are loaded the program forbids loading more, so no code from
-outside the image can enter the kernel. The VM's address and gateway and the backend's public key go into the kernel
-command line, so they are measured too; the address is a /32 and the gateway may sit outside it.
+outside the image can enter the kernel. The VM's address, gateway and DNS server and the backend's public key go into
+the kernel command line, so they are measured too; the address is a /32 and
+the gateway may sit outside it.
 
 Two builds of the same commit with the same arguments give the same file. The
 inputs are pinned: base images by digest, Go modules by `go.sum`, Debian
@@ -78,7 +82,7 @@ go run ./cmd/verify -url http://<address>:5000 -measurements out/measurements.js
 `--dev` builds an image that serves unsigned evidence, for a local VM:
 
 ```sh
-build/build.sh --ip 10.0.2.15 --gateway 10.0.2.2 --backend-key <hex> --dev --dirty
+build/build.sh --ip 10.0.2.15 --gateway 10.0.2.2 --dns 10.0.2.3 --backend-key <hex> --dev --dirty
 qemu-system-x86_64 -enable-kvm -cpu host -m 2G -bios /usr/share/edk2/x64/OVMF.4m.fd \
   -kernel out/enclave.efi -display none -serial stdio \
   -netdev user,id=n,hostfwd=tcp:127.0.0.1:5001-:5000 -device virtio-net-pci,netdev=n
@@ -109,8 +113,10 @@ sender, so neither the host nor anything on the way reads either.
 | Call | What it does |
 |---|---|
 | `ping` | proves the enclave holds the attested key |
+| `session` | opens the session the calls below have to name and returns its ID |
 | `provision` | hands the enclave one of a user's feature keys (`tasks`, `connectors`) and returns the key's ID |
 | `provisioned` | says whether the enclave still holds a key |
+| `relay` | sends a connector's request to its server and returns the answer |
 
 `ping` is open to anyone. The other calls are answered only when the Karui
 backend signed the request for a signed-in account (Ed25519 over the account,
@@ -118,6 +124,21 @@ the time and the body, in `X-Karui-*` headers; `internal/backendauth`). The
 backend's public key is `-backend-key`. The backend says who is asking and
 nothing more: it cannot read the request, and an account holds at most one
 key per feature, so a stranger cannot fill the enclave's memory.
+
+The backend and the link to it cannot read a sealed request, but either could
+send it again, and a repeated connector call sends the email a second time. So
+every call but `ping` and `session` names a session, and the enclave answers
+each request of a session once. A session lasts an hour or 4096 requests and
+an account holds eight; after `session expired` the caller opens a new one and
+sends again. An ended session is never accepted again, whatever the host does
+to the clock.
+
+`relay` is for connector servers a browser cannot call itself. The browser
+seals the whole request, token included, and the enclave sends it: only to
+public addresses on port 443, with the headers an MCP client or an OAuth
+sign-in needs, and without following redirects. It keeps and logs nothing.
+The certificate roots are compiled into the program. The DNS server and the
+host see which server is called; the certificate decides who is reached.
 
 A user's feature keys are made in the browser, one per feature, the first time
 the feature is used; the key that protects the account never reaches the

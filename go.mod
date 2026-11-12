@@ -6,6 +6,7 @@ require (
 	github.com/google/go-sev-guest v0.15.0
 	github.com/google/logger v1.1.1
 	github.com/vishvananda/netlink v1.3.1
+	golang.org/x/crypto/x509roots/fallback v0.0.0-20261111072342-6c966a7517bf
 	golang.org/x/sys v0.49.0
 	golang.org/x/time v0.16.0
 )

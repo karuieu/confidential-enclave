@@ -34,11 +34,16 @@ const (
 type Settings struct {
 	Address net.IP
 	Gateway net.IP
+	// DNS is the resolver for the names of connectors' servers. Its answers
+	// are not trusted: the server's certificate decides who is reached.
+	DNS net.IP
 	// BackendKey is the key the Karui backend signs forwarded requests with.
 	BackendKey ed25519.PublicKey
 	// Dev marks an image built for a VM without SEV-SNP.
 	Dev bool
 }
+
+const resolverFile = "/etc/resolv.conf"
 
 var mounts = []struct{ source, target, fstype string }{
 	{"proc", "/proc", "proc"},
@@ -79,6 +84,9 @@ func Prepare() (Settings, error) {
 	if err := configureNetwork(settings); err != nil {
 		return Settings{}, err
 	}
+	if err := writeResolver(settings.DNS); err != nil {
+		return Settings{}, err
+	}
 	return settings, nil
 }
 
@@ -106,19 +114,32 @@ func ParseSettings(cmdline string) (Settings, error) {
 			settings.Address = net.ParseIP(value).To4()
 		case "karui.gw":
 			settings.Gateway = net.ParseIP(value).To4()
+		case "karui.dns":
+			settings.DNS = net.ParseIP(value).To4()
 		case "karui.backend":
 			settings.BackendKey, _ = hex.DecodeString(value)
 		case "karui.dev":
 			settings.Dev = true
 		}
 	}
-	if settings.Address == nil || settings.Gateway == nil {
-		return Settings{}, errors.New("kernel command line needs karui.ip and karui.gw as IPv4 addresses")
+	if settings.Address == nil || settings.Gateway == nil || settings.DNS == nil {
+		return Settings{}, errors.New("kernel command line needs karui.ip, karui.gw and karui.dns as IPv4 addresses")
 	}
 	if len(settings.BackendKey) != ed25519.PublicKeySize {
 		return Settings{}, errors.New("kernel command line needs karui.backend as a hex Ed25519 public key")
 	}
 	return settings, nil
+}
+
+// writeResolver names the DNS server for Go's resolver; the image has no /etc.
+func writeResolver(dns net.IP) error {
+	if err := os.MkdirAll(filepath.Dir(resolverFile), 0o755); err != nil {
+		return fmt.Errorf("write resolver: %w", err)
+	}
+	if err := os.WriteFile(resolverFile, []byte("nameserver "+dns.String()+"\n"), 0o644); err != nil {
+		return fmt.Errorf("write resolver: %w", err)
+	}
+	return nil
 }
 
 func loadModules() error {

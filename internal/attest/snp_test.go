@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/go-sev-guest/abi"
+	"github.com/google/go-sev-guest/client"
 	"github.com/google/go-sev-guest/kds"
 	sevtest "github.com/google/go-sev-guest/testing"
 	testclient "github.com/google/go-sev-guest/testing/client"
@@ -188,4 +189,60 @@ func TestSNPRejectsGenerationWithoutFirmwareMinimum(t *testing.T) {
 	policy.Firmware = map[string]kds.TCBParts{"Turin": {}}
 
 	wantRejected(t, chip.attest(t), policy, "no firmware minimum")
+}
+
+// reportOnly is a host that hands out reports without a certificate table.
+type reportOnly struct{ client.QuoteProvider }
+
+func (q reportOnly) GetRawQuote(reportData [64]byte) ([]byte, error) {
+	quote, err := q.QuoteProvider.GetRawQuote(reportData)
+	if err != nil {
+		return nil, err
+	}
+	return quote[:abi.ReportSize], nil
+}
+
+func chipCertOf(t *testing.T, evidence Evidence) []byte {
+	t.Helper()
+	var doc snpDocument
+	if err := json.Unmarshal(evidence.Document, &doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc.ChipCert
+}
+
+func TestEvidenceCarriesTheHostsChipCertificate(t *testing.T) {
+	chip := newFakeChip(t, abi.SnpPolicy{SMT: true})
+	if len(chipCertOf(t, chip.attest(t))) == 0 {
+		t.Error("evidence carries no chip certificate")
+	}
+}
+
+func TestChipCertificateComesFromAMDWhenTheHostHasNone(t *testing.T) {
+	chip := newFakeChip(t, abi.SnpPolicy{SMT: true})
+	hostCert := chipCertOf(t, chip.attest(t))
+	fetched := make(chan string, 1)
+	chip.snp.quotes = reportOnly{chip.snp.quotes}
+	chip.snp.chipCerts.get = func(url string) ([]byte, error) {
+		fetched <- url
+		return hostCert, nil
+	}
+
+	if cert := chipCertOf(t, chip.attest(t)); cert != nil {
+		t.Fatal("attestation waited for AMD")
+	}
+	if url := <-fetched; !strings.HasPrefix(url, "https://kdsintf.amd.com/vcek/v1/"+testGeneration+"/") {
+		t.Errorf("fetched %q", url)
+	}
+	evidence := chip.attest(t)
+	for len(chipCertOf(t, evidence)) == 0 {
+		time.Sleep(time.Millisecond)
+		evidence = chip.attest(t)
+	}
+	// The verifier needs nothing from AMD once the evidence carries it.
+	policy := chip.policy()
+	policy.SNP.Getter = nil
+	if _, err := Verify(evidence, policy); err != nil {
+		t.Errorf("Verify: %v", err)
+	}
 }

@@ -104,6 +104,11 @@ go run ./cmd/verify -url http://127.0.0.1:5001 -insecure-dev
 
 Only then does it print the enclave's public key.
 
+The evidence carries the chip's certificate (VCEK), from the host or else
+fetched from AMD in the background after the first attestation, so a verifier
+that cannot reach AMD, like a browser, has it. AMD signs the certificate; the
+enclave passes it on and cannot forge it.
+
 ## The sealed channel
 
 `POST /channel` takes a request encrypted to the attested public key (HPKE,

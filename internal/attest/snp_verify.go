@@ -31,14 +31,17 @@ func verifySNP(document []byte, policy Policy) (Verified, error) {
 	if err != nil {
 		return Verified{}, fmt.Errorf("decode attestation report: %w", err)
 	}
+	if chain := attestation.GetCertificateChain(); len(chain.GetVcekCert()) == 0 {
+		chain.VcekCert = doc.ChipCert
+	}
 	options := policy.SNP
 	if options == nil {
 		options = verify.DefaultOptions()
 		// Refuses a chip key or signing key that AMD has revoked.
 		options.CheckRevocations = true
 	}
-	// Checks the report signature and its chain up to the AMD root; a missing
-	// chip certificate is fetched from AMD.
+	// Checks the report signature and its chain up to the AMD root; a chip
+	// certificate the evidence does not carry is fetched from AMD.
 	if err := verify.SnpAttestation(attestation, options); err != nil {
 		return Verified{}, fmt.Errorf("verify report signature: %w", err)
 	}

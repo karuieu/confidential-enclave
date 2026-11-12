@@ -2,6 +2,7 @@ package attest
 
 import (
 	"bytes"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,14 +32,17 @@ func verifySNP(document []byte, policy Policy) (Verified, error) {
 	if err != nil {
 		return Verified{}, fmt.Errorf("decode attestation report: %w", err)
 	}
-	if chain := attestation.GetCertificateChain(); len(chain.GetVcekCert()) == 0 {
-		chain.VcekCert = doc.ChipCert
-	}
-	options := policy.SNP
-	if options == nil {
-		options = verify.DefaultOptions()
+	options := verify.DefaultOptions()
+	if policy.SNP != nil {
+		*options = *policy.SNP
+	} else {
 		// Refuses a chip key or signing key that AMD has revoked.
 		options.CheckRevocations = true
+	}
+	if chain := attestation.GetCertificateChain(); len(chain.GetVcekCert()) == 0 && len(doc.ChipCert) > 0 {
+		chain.VcekCert = doc.ChipCert
+		// The roots are the verifier's own, so nothing is left to fetch.
+		options.DisableCertFetching = true
 	}
 	// Checks the report signature and its chain up to the AMD root; a chip
 	// certificate the evidence does not carry is fetched from AMD.
@@ -46,7 +50,7 @@ func verifySNP(document []byte, policy Policy) (Verified, error) {
 		return Verified{}, fmt.Errorf("verify report signature: %w", err)
 	}
 
-	firmware, err := policy.minimumFirmware(attestation.GetReport(), options)
+	firmware, err := policy.minimumFirmware(attestation)
 	if err != nil {
 		return Verified{}, err
 	}
@@ -83,20 +87,40 @@ func (p Policy) checkMeasurement(got []byte) error {
 	return fmt.Errorf("measurement %x is not in the policy", got)
 }
 
-func (p Policy) minimumFirmware(report *spb.Report, options *verify.Options) (kds.TCBParts, error) {
+func (p Policy) minimumFirmware(attestation *spb.Attestation) (kds.TCBParts, error) {
 	minimums := p.Firmware
 	if minimums == nil {
 		minimums = minimumFirmware
 	}
-	// Reports from before firmware 1.55 do not name the processor; then the
-	// generation is the one the certificate chain was checked against.
-	generation := kds.ProductLine(options.Product)
-	if fms := report.GetCpuid1EaxFms(); fms != 0 {
-		generation = kds.ProductLineFromFms(fms)
+	generation, err := generationOf(attestation)
+	if err != nil {
+		return kds.TCBParts{}, err
 	}
 	minimum, ok := minimums[generation]
 	if !ok {
 		return kds.TCBParts{}, fmt.Errorf("no firmware minimum is set for processor generation %q", generation)
 	}
 	return minimum, nil
+}
+
+// generationOf names the processor generation. Reports from before firmware
+// 1.55 do not carry it; then it is the one the chip certificate, checked by
+// now, was issued for.
+func generationOf(attestation *spb.Attestation) (string, error) {
+	if fms := attestation.GetReport().GetCpuid1EaxFms(); fms != 0 {
+		return kds.ProductLineFromFms(fms), nil
+	}
+	cert, err := x509.ParseCertificate(attestation.GetCertificateChain().GetVcekCert())
+	if err != nil {
+		return "", fmt.Errorf("read chip certificate: %w", err)
+	}
+	extensions, err := kds.VcekCertificateExtensions(cert)
+	if err != nil {
+		return "", fmt.Errorf("read chip certificate: %w", err)
+	}
+	product, err := kds.ParseProductName(extensions.ProductName, abi.VcekReportSigner)
+	if err != nil {
+		return "", err
+	}
+	return kds.ProductLine(product), nil
 }

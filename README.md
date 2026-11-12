@@ -104,6 +104,12 @@ go run ./cmd/verify -url http://127.0.0.1:5001 -insecure-dev
 
 Only then does it print the enclave's public key.
 
+The app makes the same checks in the browser with its own code. Both
+verifiers are held to `internal/attest/testdata/vectors.json`: evidence a
+fake chip signed, good and broken in every way they guard against, with the
+verdict each case must get. `go test ./internal/attest -run Vectors
+-update-vectors` writes it anew; the app's test reads it from here.
+
 The evidence carries the chip's certificate (VCEK), from the host or else
 fetched from AMD in the background after the first attestation, so a verifier
 that cannot reach AMD, like a browser, has it. AMD signs the certificate; the

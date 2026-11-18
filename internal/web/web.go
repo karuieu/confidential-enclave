@@ -1,6 +1,6 @@
-// Package web answers the two things the answering model asks of the web: a
-// search and the text of a page. Both carry words from the user's conversation,
-// so they run here, where neither the Karui backend nor the host can read them,
+// Package web answers what the answering model asks of the web: a search, the
+// text of a page with its card, and the card's image. They carry words from the
+// user's conversation, so they run here, where neither the Karui backend nor the host can read them,
 // and nothing here logs them.
 package web
 
@@ -53,6 +53,8 @@ type Client struct {
 	search         *http.Client
 	pages          *http.Client
 	searchEndpoint string
+	ecbRates       *ecbRatesCache
+	weather        *weatherSources
 
 	mu        sync.RWMutex
 	searchKey string
@@ -64,6 +66,8 @@ func New(allowAddr func(netip.AddrPort) bool) *Client {
 		search:         &http.Client{Timeout: searchTimeout, Transport: relay.Transport(searchTimeout, allowAddr)},
 		pages:          &http.Client{Timeout: fetchTimeout, Transport: relay.Transport(fetchTimeout, allowAddr), CheckRedirect: checkRedirect},
 		searchEndpoint: searchEndpoint,
+		ecbRates:       newECBRatesCache(ecbRatesAddress),
+		weather:        newWeatherSources(metForecastAddress),
 	}
 }
 

@@ -66,6 +66,9 @@ const (
 	// MethodFetch reads a web page; the params are a web.FetchRequest and the
 	// value a web.FetchResponse.
 	MethodFetch = "fetch"
+	// MethodImage reads the image of a page's card; the params are a
+	// web.FetchRequest and the value a web.ImageResponse.
+	MethodImage = "image"
 	// MethodApps hands the enclave the secrets of Karui's registered apps and
 	// the search provider's key; the params are an apps.Config. Only the
 	// backend may call it.
@@ -78,6 +81,7 @@ var requiredGrant = map[string]backendauth.Grant{
 	MethodToken:  backendauth.GrantConnectors,
 	MethodSearch: backendauth.GrantSearch,
 	MethodFetch:  backendauth.GrantFetch,
+	MethodImage:  backendauth.GrantFetch,
 }
 
 // Call is the plaintext of a sealed request.
@@ -265,8 +269,10 @@ func (c calls) handle(ctx context.Context, from caller, plaintext []byte) Result
 		return run(call.Params, func(request apps.TokenRequest) (relay.Response, error) { return c.apps.Exchange(ctx, request) })
 	case MethodSearch:
 		return run(call.Params, func(request web.SearchRequest) (web.SearchResponse, error) { return c.web.Search(ctx, request) })
-	default:
+	case MethodFetch:
 		return run(call.Params, func(request web.FetchRequest) (web.FetchResponse, error) { return c.web.Fetch(ctx, request) })
+	default:
+		return run(call.Params, func(request web.FetchRequest) (web.ImageResponse, error) { return c.web.Image(ctx, request) })
 	}
 }
 

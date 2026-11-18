@@ -33,6 +33,9 @@ var (
 	ErrFetchFailed      = errors.New("the page didn't respond")
 	ErrFetchUnsupported = errors.New("the page isn't HTML or text")
 	ErrFetchPageStatus  = errors.New("the page answered with an error")
+	ErrFetchNotImage    = errors.New("the address isn't a JPEG, PNG or WebP image under 1 MB")
+	ErrFetchNoRate      = errors.New("the ECB publishes no reference rate for that currency or amount")
+	ErrFetchNoPlace     = errors.New("the address needs the place's name and its coordinates")
 )
 
 type FetchRequest struct {
@@ -45,6 +48,8 @@ type FetchResponse struct {
 	Title     string `json:"title"`
 	Text      string `json:"text"`
 	Truncated bool   `json:"truncated,omitempty"`
+	// Card is what the app shows under the answer.
+	Card *PageCard `json:"card,omitempty"`
 }
 
 func checkRedirect(request *http.Request, via []*http.Request) error {
@@ -61,41 +66,19 @@ func checkFetchURL(address *url.URL) error {
 	return nil
 }
 
-// Fetch returns the readable text of the page the answering model asked for.
+// Fetch returns the readable text of the page the answering model asked for and, when it has one, its card.
 func (c *Client) Fetch(ctx context.Context, request FetchRequest) (FetchResponse, error) {
-	out, err := fetchRequest(ctx, request.URL)
+	address, err := parseFetchURL(request.URL)
 	if err != nil {
 		return FetchResponse{}, err
 	}
-	response, err := c.pages.Do(out)
-	if err != nil {
-		if errors.Is(err, relay.ErrBlocked) || errors.Is(err, ErrFetchBlocked) {
-			return FetchResponse{}, ErrFetchBlocked
-		}
-		return FetchResponse{}, ErrFetchFailed
+	if site := siteFor(address); site != nil {
+		return site.read(ctx, c, address)
 	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return FetchResponse{}, fmt.Errorf("%w (HTTP %d)", ErrFetchPageStatus, response.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, fetchMaxBodyBytes))
-	if err != nil {
-		return FetchResponse{}, ErrFetchFailed
-	}
-	title, text, err := readablePage(response.Header.Get("Content-Type"), body)
-	if err != nil {
-		return FetchResponse{}, err
-	}
-	text, cut := truncateRunes(strings.ToValidUTF8(text, ""), fetchMaxTextChars)
-	return FetchResponse{
-		URL:       response.Request.URL.String(),
-		Title:     strings.ToValidUTF8(title, ""),
-		Text:      text,
-		Truncated: cut || len(body) == fetchMaxBodyBytes,
-	}, nil
+	return c.fetchPage(ctx, address)
 }
 
-func fetchRequest(ctx context.Context, raw string) (*http.Request, error) {
+func parseFetchURL(raw string) (*url.URL, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || len(raw) > fetchMaxURLChars {
 		return nil, ErrFetchBlocked
@@ -108,28 +91,69 @@ func fetchRequest(ctx context.Context, raw string) (*http.Request, error) {
 		return nil, err
 	}
 	address.Fragment = ""
-	out, err := http.NewRequestWithContext(ctx, http.MethodGet, address.String(), nil)
+	return address, nil
+}
+
+func (c *Client) fetchPage(ctx context.Context, address *url.URL) (FetchResponse, error) {
+	response, err := c.get(ctx, address.String(), "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5")
+	if err != nil {
+		return FetchResponse{}, err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, fetchMaxBodyBytes))
+	if err != nil {
+		return FetchResponse{}, ErrFetchFailed
+	}
+	title, text, preview, err := readablePage(response.Header.Get("Content-Type"), body)
+	if err != nil {
+		return FetchResponse{}, err
+	}
+	text, cut := truncateRunes(strings.ToValidUTF8(text, ""), fetchMaxTextChars)
+	title = strings.ToValidUTF8(title, "")
+	return FetchResponse{
+		URL:       response.Request.URL.String(),
+		Title:     title,
+		Text:      text,
+		Truncated: cut || len(body) == fetchMaxBodyBytes,
+		Card:      preview.card(title, response.Request.URL),
+	}, nil
+}
+
+// get makes one request through the page client and answers with 200 or an error that leaves the address out.
+func (c *Client) get(ctx context.Context, address, accept string) (*http.Response, error) {
+	out, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return nil, ErrFetchFailed
 	}
 	out.Header.Set("User-Agent", relay.UserAgent)
-	out.Header.Set("Accept", "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.5")
-	return out, nil
+	out.Header.Set("Accept", accept)
+	response, err := c.pages.Do(out)
+	if err != nil {
+		if errors.Is(err, relay.ErrBlocked) || errors.Is(err, ErrFetchBlocked) {
+			return nil, ErrFetchBlocked
+		}
+		return nil, ErrFetchFailed
+	}
+	if response.StatusCode != http.StatusOK {
+		response.Body.Close()
+		return nil, fmt.Errorf("%w (HTTP %d)", ErrFetchPageStatus, response.StatusCode)
+	}
+	return response, nil
 }
 
-func readablePage(contentType string, body []byte) (title, text string, err error) {
+func readablePage(contentType string, body []byte) (title, text string, preview openGraph, err error) {
 	if contentType == "" {
 		contentType = http.DetectContentType(body)
 	}
 	mediaType, _, _ := mime.ParseMediaType(contentType)
 	switch mediaType {
 	case "text/html", "application/xhtml+xml":
-		title, text = extractPageText(body)
-		return title, text, nil
+		title, text, preview = extractPage(body)
+		return title, text, preview, nil
 	case "text/plain", "text/markdown", "application/json":
-		return "", string(body), nil
+		return "", string(body), openGraph{}, nil
 	default:
-		return "", "", ErrFetchUnsupported
+		return "", "", openGraph{}, ErrFetchUnsupported
 	}
 }
 
@@ -164,8 +188,9 @@ func headingLevel(a atom.Atom) int {
 	return 0
 }
 
-// Turns HTML into plain text: headings as "#", list items as "-", whitespace collapsed outside <pre>.
-func extractPageText(page []byte) (title, text string) {
+// Turns HTML into plain text (headings as "#", list items as "-", whitespace collapsed outside <pre>) and reads the
+// page's OpenGraph tags.
+func extractPage(page []byte) (title, text string, preview openGraph) {
 	z := html.NewTokenizer(bytes.NewReader(page))
 	var out pageText
 	var titleText strings.Builder
@@ -174,7 +199,7 @@ func extractPageText(page []byte) (title, text string) {
 	for {
 		token := z.Next()
 		if token == html.ErrorToken {
-			return strings.Join(strings.Fields(titleText.String()), " "), out.String()
+			return strings.Join(strings.Fields(titleText.String()), " "), out.String(), preview
 		}
 		name, _ := z.TagName()
 		a := atom.Lookup(name)
@@ -192,6 +217,8 @@ func extractPageText(page []byte) (title, text string) {
 			switch {
 			case a == atom.Title:
 				inTitle = token == html.StartTagToken
+			case a == atom.Meta:
+				preview.read(z)
 			case headingLevel(a) > 0:
 				out.newline(2)
 				out.raw(strings.Repeat("#", headingLevel(a)) + " ")

@@ -3,7 +3,7 @@
 The part of Karui that runs inside an AMD SEV-SNP confidential VM. It does on
 a user's behalf what their browser cannot do itself, without the Karui servers
 or the hosting provider seeing the plaintext: connector requests, web searches
-and reading web pages.
+and reading web pages with their cards.
 
 It starts, creates a key that never leaves its memory, proves through SEV-SNP
 attestation which code holds that key, and runs the calls that arrive encrypted
@@ -130,7 +130,8 @@ sender, so neither the host nor anything on the way reads either.
 | `relay` | sends a connector's request to its server and returns the answer |
 | `token` | trades a sign-in code or a refresh token for an app's tokens, with the app's client secret |
 | `search` | runs a web search with the provider's key |
-| `fetch` | reads a web page and returns its text |
+| `fetch` | reads a web page and returns its text and card |
+| `image` | fetches the image of a card (JPEG, PNG or WebP, up to 1 MB) |
 | `apps` | hands the enclave the client secrets of Karui's registered apps and the search provider's key |
 
 `ping` is open to anyone. The other calls are answered only when the Karui
@@ -142,7 +143,7 @@ can pass for it.
 
 The backend cannot read a call, so its signature also carries a grant, the kind
 of call it allowed after checking the plan and the limits: `connectors` for
-`relay` and `token`, `search`, `fetch`, or `session`. The enclave refuses a call
+`relay` and `token`, `search`, `fetch` for `fetch` and `image`, or `session`. The enclave refuses a call
 of another kind. A search that did not run is the one outcome the enclave says
 in the clear, so the backend can give the allowance back.
 
@@ -173,6 +174,10 @@ cutting it. It keeps and logs nothing.
 provider gets the query and the enclave's address; a page gets a request from
 the enclave, only on a public address on port 80 or 443, checked again after
 every redirect. The host and the DNS server see which sites are contacted.
+Wikipedia articles, the ECB's exchange rates and MET Norway's forecasts have
+their own readers, which also build the card the app shows. MET gets rounded
+coordinates and never the name of the place; the ECB's daily file is shared by
+every user, so the ECB does not learn which currencies anyone asked about.
 The certificate roots are compiled into the program. The DNS server and the
 host see which server is called; the certificate decides who is reached.
 

@@ -451,6 +451,7 @@ func TestCallsNeedTheGrantOfTheirKind(t *testing.T) {
 		MethodToken:  backendauth.GrantFetch,
 		MethodSearch: backendauth.GrantConnectors,
 		MethodFetch:  backendauth.GrantSession,
+		MethodImage:  backendauth.GrantSearch,
 	} {
 		body, replyKey := seal(t, key.PublicKey(), Call{Method: method, Session: session, Params: marshal(t, map[string]string{})})
 		if result := sendWithGrant(t, handler, testAccount, grant, body, replyKey); result.Error != "the backend did not allow this call" {
@@ -481,6 +482,15 @@ func TestOnlyAFailedSearchIsMarkedInTheClear(t *testing.T) {
 	refused := post(handler, signedFor(testAccount, backendauth.GrantConnectors, relayBody), relayBody)
 	if refused.Header().Get(backendauth.HeaderCallFailed) != "" {
 		t.Error("a connector call's outcome is visible to the backend")
+	}
+}
+
+func TestImageIsAllowedByTheFetchGrant(t *testing.T) {
+	key := newKey(t)
+	handler := New(attest.Dev{}, key, testBackendPublic)
+	request := web.FetchRequest{URL: "http://127.0.0.1/card.png"}
+	if result := call(t, handler, key.PublicKey(), MethodImage, request); result.Error != web.ErrFetchBlocked.Error() {
+		t.Errorf("result = %+v", result)
 	}
 }
 

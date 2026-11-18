@@ -9,11 +9,12 @@ import (
 	"karui/enclave/internal/apps"
 	"karui/enclave/internal/attest"
 	"karui/enclave/internal/relay"
+	"karui/enclave/internal/web"
 )
 
 const canary = "canary-7f3c1e"
 
-// The enclave opens what the backend cannot read: connector calls, tokens, app secrets. A failing call is where
+// The enclave opens what the backend cannot read: connector calls, tokens, app secrets, searches, page addresses. A failing call is where
 // someone is most likely to add a debugging log line, and the host reads the console, so every call runs with all
 // log levels on and none of what it carried may reach the logs.
 func TestCallsNeverLogContent(t *testing.T) {
@@ -31,7 +32,9 @@ func TestCallsNeverLogContent(t *testing.T) {
 		"relay with a malformed address": {MethodRelay, testAccount, relay.Request{URL: "::" + canary}},
 		"token for an unknown app":       {MethodToken, testAccount, apps.TokenRequest{App: canary, GrantType: "authorization_code", Code: canary}},
 		"token with a refused grant":     {MethodToken, testAccount, apps.TokenRequest{App: "github", GrantType: canary, RefreshToken: canary}},
-		"provision of an unusable key":   {MethodProvision, testAccount, ProvisionParams{Purpose: canary, Key: []byte(canary)}},
+		"search that is not set up":      {MethodSearch, testAccount, web.SearchRequest{Query: canary}},
+		"fetch of a refused address":     {MethodFetch, testAccount, web.FetchRequest{URL: "https://127.0.0.1/" + canary}},
+		"fetch with a malformed address": {MethodFetch, testAccount, web.FetchRequest{URL: "::" + canary}},
 		"malformed params":               {MethodRelay, testAccount, canary},
 		"unknown method":                 {canary, testAccount, canary},
 		"apps from an account":           {MethodApps, testAccount, apps.Config{RedirectURI: canary, Apps: map[string]apps.App{canary: {ClientID: canary, ClientSecret: canary}}}},

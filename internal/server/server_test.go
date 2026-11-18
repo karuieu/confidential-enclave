@@ -2,14 +2,18 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,9 +21,9 @@ import (
 	"karui/enclave/internal/attest"
 	"karui/enclave/internal/backendauth"
 	"karui/enclave/internal/channel"
-	"karui/enclave/internal/keys"
 	"karui/enclave/internal/relay"
 	"karui/enclave/internal/sessions"
+	"karui/enclave/internal/web"
 )
 
 type failingAttester struct{}
@@ -62,7 +66,11 @@ func callAs(t *testing.T, handler http.Handler, key *ecdh.PublicKey, account, me
 		session = newSession(t, handler, key, account)
 	}
 	body, replyKey := seal(t, key, Call{Method: method, Session: session, Params: marshal(t, params)})
-	return send(t, handler, account, body, replyKey)
+	grant, known := requiredGrant[method]
+	if !known {
+		grant = backendauth.GrantConnectors
+	}
+	return sendWithGrant(t, handler, account, grant, body, replyKey)
 }
 
 func newSession(t *testing.T, handler http.Handler, key *ecdh.PublicKey, account string) string {
@@ -97,16 +105,12 @@ func seal(t *testing.T, key *ecdh.PublicKey, call Call) ([]byte, *channel.ReplyK
 // the account is empty, and returns the opened result.
 func send(t *testing.T, handler http.Handler, account string, body []byte, replyKey *channel.ReplyKey) Result {
 	t.Helper()
-	httpRequest := httptest.NewRequest(http.MethodPost, "/channel", bytes.NewReader(body))
-	switch account {
-	case "":
-	case asBackend:
-		httpRequest.Header = backendauth.SignOwn(testBackendPrivate, body, time.Now())
-	default:
-		httpRequest.Header = backendauth.Sign(testBackendPrivate, account, body, time.Now())
-	}
-	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httpRequest)
+	return sendWithGrant(t, handler, account, backendauth.GrantConnectors, body, replyKey)
+}
+
+func sendWithGrant(t *testing.T, handler http.Handler, account string, grant backendauth.Grant, body []byte, replyKey *channel.ReplyKey) Result {
+	t.Helper()
+	recorder := post(handler, signedFor(account, grant, body), body)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", recorder.Code)
 	}
@@ -126,6 +130,25 @@ func send(t *testing.T, handler http.Handler, account string, body []byte, reply
 		t.Fatalf("decode result: %v", err)
 	}
 	return result
+}
+
+func signedFor(account string, grant backendauth.Grant, body []byte) http.Header {
+	switch account {
+	case "":
+		return http.Header{}
+	case asBackend:
+		return backendauth.SignOwn(testBackendPrivate, body, time.Now())
+	default:
+		return backendauth.Sign(testBackendPrivate, account, grant, body, time.Now())
+	}
+}
+
+func post(handler http.Handler, header http.Header, body []byte) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(http.MethodPost, "/channel", bytes.NewReader(body))
+	request.Header = header
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	return recorder
 }
 
 func get(t *testing.T, handler http.Handler, target string) *httptest.ResponseRecorder {
@@ -220,63 +243,14 @@ func TestChannelRejectsRequestForAnotherKey(t *testing.T) {
 	}
 }
 
-func TestProvisionedKeyIsHeldUntilRestart(t *testing.T) {
-	key := newKey(t)
-	handler := New(attest.Dev{}, key, testBackendPublic)
-	userKey := bytes.Repeat([]byte{0x42}, keys.KeySize)
-	id := keys.ID(keys.PurposeTasks, userKey)
-	held := ProvisionedParams{Purpose: keys.PurposeTasks, KeyID: id}
-
-	if result := call(t, handler, key.PublicKey(), MethodProvisioned, held); result.Value != false {
-		t.Fatalf("before provisioning: %+v", result)
-	}
-	result := call(t, handler, key.PublicKey(), MethodProvision, ProvisionParams{Purpose: keys.PurposeTasks, Key: userKey})
-	if result.Value != id {
-		t.Fatalf("provision: %+v", result)
-	}
-	if result := call(t, handler, key.PublicKey(), MethodProvisioned, held); result.Value != true {
-		t.Errorf("after provisioning: %+v", result)
-	}
-	// A restart is a new handler with a new store.
-	if result := call(t, New(attest.Dev{}, key, testBackendPublic), key.PublicKey(), MethodProvisioned, held); result.Value != false {
-		t.Errorf("after restart: %+v", result)
-	}
-}
-
-func TestProvisionRejectsUnusableKeys(t *testing.T) {
-	key := newKey(t)
-	handler := New(attest.Dev{}, key, testBackendPublic)
-	for name, params := range map[string]ProvisionParams{
-		"unknown purpose": {Purpose: "memory", Key: bytes.Repeat([]byte{1}, keys.KeySize)},
-		"short key":       {Purpose: keys.PurposeTasks, Key: []byte{1}},
-	} {
-		if result := call(t, handler, key.PublicKey(), MethodProvision, params); result.Error == "" {
-			t.Errorf("%s: accepted", name)
-		}
-	}
-}
-
-func TestStrangerCanPingButNotTouchKeys(t *testing.T) {
+func TestStrangerCanPingButNotCall(t *testing.T) {
 	key := newKey(t)
 	handler := New(attest.Dev{}, key, testBackendPublic)
 	if result := callAs(t, handler, key.PublicKey(), "", MethodPing, nil); result.Value != "pong" {
 		t.Errorf("unsigned ping: %+v", result)
 	}
-	params := ProvisionParams{Purpose: keys.PurposeTasks, Key: bytes.Repeat([]byte{0x42}, keys.KeySize)}
-	if result := callAs(t, handler, key.PublicKey(), "", MethodProvision, params); result.Error == "" {
-		t.Errorf("unsigned provision: %+v", result)
-	}
-}
-
-func TestAccountsDoNotSeeEachOthersKeys(t *testing.T) {
-	key := newKey(t)
-	handler := New(attest.Dev{}, key, testBackendPublic)
-	userKey := bytes.Repeat([]byte{0x42}, keys.KeySize)
-	call(t, handler, key.PublicKey(), MethodProvision, ProvisionParams{Purpose: keys.PurposeTasks, Key: userKey})
-
-	held := ProvisionedParams{Purpose: keys.PurposeTasks, KeyID: keys.ID(keys.PurposeTasks, userKey)}
-	if result := callAs(t, handler, key.PublicKey(), "account-2", MethodProvisioned, held); result.Value != false {
-		t.Errorf("another account sees the key: %+v", result)
+	if result := callAs(t, handler, key.PublicKey(), "", MethodSearch, web.SearchRequest{Query: "q"}); result.Error == "" {
+		t.Errorf("unsigned search: %+v", result)
 	}
 }
 
@@ -289,7 +263,7 @@ func TestChannelRejectsForgedBackendSignature(t *testing.T) {
 	body, _ := json.Marshal(request)
 	_, forger, _ := ed25519.GenerateKey(rand.Reader)
 	httpRequest := httptest.NewRequest(http.MethodPost, "/channel", bytes.NewReader(body))
-	httpRequest.Header = backendauth.Sign(forger, testAccount, body, time.Now())
+	httpRequest.Header = backendauth.Sign(forger, testAccount, backendauth.GrantConnectors, body, time.Now())
 	recorder := httptest.NewRecorder()
 	New(attest.Dev{}, key, testBackendPublic).ServeHTTP(recorder, httpRequest)
 	if recorder.Code != http.StatusUnauthorized {
@@ -374,7 +348,7 @@ func TestOnlyTheBackendSetsTheApps(t *testing.T) {
 func TestBackendActsForNoAccount(t *testing.T) {
 	key := newKey(t)
 	handler := New(attest.Dev{}, key, testBackendPublic)
-	for _, method := range []string{MethodSession, MethodRelay, MethodToken, MethodProvision} {
+	for _, method := range []string{MethodSession, MethodRelay, MethodToken, MethodSearch, MethodFetch} {
 		if result := callAs(t, handler, key.PublicKey(), asBackend, method, nil); result.Error != "call needs a request signed by the backend for an account" {
 			t.Errorf("%s: %+v", method, result)
 		}
@@ -394,5 +368,197 @@ func TestTokenExchangeNeedsTheAppsSecret(t *testing.T) {
 	callAs(t, handler, key.PublicKey(), asBackend, MethodApps, testApps)
 	if result := call(t, handler, key.PublicKey(), MethodToken, request); result.Error != apps.ErrInvalidRequest.Error() {
 		t.Errorf("after the backend handed over: %+v", result)
+	}
+}
+
+func TestStrangersCannotUseUpTheBackendsAttestations(t *testing.T) {
+	handler := New(attest.Dev{}, newKey(t), testBackendPublic)
+	nonce := hex.EncodeToString(make([]byte, attest.NonceSize))
+	target := "/attestation?nonce=" + nonce
+	for range attestationBurst + 1 {
+		get(t, handler, target)
+	}
+	if code := get(t, handler, target).Code; code != http.StatusTooManyRequests {
+		t.Fatalf("stranger past the limit: %d", code)
+	}
+
+	request := httptest.NewRequest(http.MethodGet, target, nil)
+	request.Header = backendauth.SignOwn(testBackendPrivate, []byte(nonce), time.Now())
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Errorf("the backend after the flood: %d", recorder.Code)
+	}
+
+	stolen := httptest.NewRequest(http.MethodGet, "/attestation?nonce="+strings.Repeat("11", attest.NonceSize), nil)
+	stolen.Header = request.Header
+	recorder = httptest.NewRecorder()
+	handler.ServeHTTP(recorder, stolen)
+	if recorder.Code != http.StatusTooManyRequests {
+		t.Errorf("a signature for another nonce: %d", recorder.Code)
+	}
+}
+
+func TestUnsignedRequestsStaySmall(t *testing.T) {
+	key := newKey(t)
+	handler := New(attest.Dev{}, key, testBackendPublic)
+	padding := marshal(t, strings.Repeat("x", maxUnsignedRequestSize))
+	body, _ := seal(t, key.PublicKey(), Call{Method: MethodPing, Params: padding})
+	if code := post(handler, http.Header{}, body).Code; code != http.StatusRequestEntityTooLarge {
+		t.Errorf("unsigned status = %d, want 413", code)
+	}
+	body, replyKey := seal(t, key.PublicKey(), Call{Method: MethodPing, Params: padding})
+	if result := send(t, handler, testAccount, body, replyKey); result.Value != "pong" {
+		t.Errorf("signed: %+v", result)
+	}
+}
+
+func TestSignatureIsCheckedBeforeTheBodyIsRead(t *testing.T) {
+	_, forger, _ := ed25519.GenerateKey(rand.Reader)
+	body := bytes.Repeat([]byte("x"), maxSealedRequestSize)
+	request := httptest.NewRequest(http.MethodPost, "/channel", failingReader{t})
+	request.Header = backendauth.Sign(forger, testAccount, backendauth.GrantConnectors, body, time.Now())
+	recorder := httptest.NewRecorder()
+	New(attest.Dev{}, newKey(t), testBackendPublic).ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusUnauthorized {
+		t.Errorf("status = %d, want 401", recorder.Code)
+	}
+}
+
+type failingReader struct{ t *testing.T }
+
+func (r failingReader) Read([]byte) (int, error) {
+	r.t.Error("the body of a forged request was read")
+	return 0, errors.New("stop")
+}
+
+func TestBodyHasToBeTheSignedOne(t *testing.T) {
+	key := newKey(t)
+	handler := New(attest.Dev{}, key, testBackendPublic)
+	signedBody, _ := seal(t, key.PublicKey(), Call{Method: MethodSession})
+	otherBody, _ := seal(t, key.PublicKey(), Call{Method: MethodSession})
+	if code := post(handler, signedFor(testAccount, backendauth.GrantSession, signedBody), otherBody).Code; code != http.StatusUnauthorized {
+		t.Errorf("status = %d, want 401", code)
+	}
+}
+
+func TestCallsNeedTheGrantOfTheirKind(t *testing.T) {
+	key := newKey(t)
+	handler := New(attest.Dev{}, key, testBackendPublic)
+	session := newSession(t, handler, key.PublicKey(), testAccount)
+	for method, grant := range map[string]backendauth.Grant{
+		MethodRelay:  backendauth.GrantSearch,
+		MethodToken:  backendauth.GrantFetch,
+		MethodSearch: backendauth.GrantConnectors,
+		MethodFetch:  backendauth.GrantSession,
+	} {
+		body, replyKey := seal(t, key.PublicKey(), Call{Method: method, Session: session, Params: marshal(t, map[string]string{})})
+		if result := sendWithGrant(t, handler, testAccount, grant, body, replyKey); result.Error != "the backend did not allow this call" {
+			t.Errorf("%s under %s: %+v", method, grant, result)
+		}
+	}
+}
+
+func TestAnyGrantOpensASession(t *testing.T) {
+	key := newKey(t)
+	handler := New(attest.Dev{}, key, testBackendPublic)
+	body, replyKey := seal(t, key.PublicKey(), Call{Method: MethodSession})
+	if result := sendWithGrant(t, handler, testAccount, backendauth.GrantSession, body, replyKey); result.Error != "" || result.Value == "" {
+		t.Errorf("result = %+v", result)
+	}
+}
+
+func TestOnlyAFailedSearchIsMarkedInTheClear(t *testing.T) {
+	key := newKey(t)
+	handler := New(attest.Dev{}, key, testBackendPublic)
+	session := newSession(t, handler, key.PublicKey(), testAccount)
+	searchBody, _ := seal(t, key.PublicKey(), Call{Method: MethodSearch, Session: session, Params: marshal(t, web.SearchRequest{Query: "q"})})
+	failed := post(handler, signedFor(testAccount, backendauth.GrantSearch, searchBody), searchBody)
+	if failed.Header().Get(backendauth.HeaderCallFailed) == "" {
+		t.Error("a search that could not run is not marked")
+	}
+	relayBody, _ := seal(t, key.PublicKey(), Call{Method: MethodRelay, Session: session, Params: marshal(t, relay.Request{URL: "https://127.0.0.1/"})})
+	refused := post(handler, signedFor(testAccount, backendauth.GrantConnectors, relayBody), relayBody)
+	if refused.Header().Get(backendauth.HeaderCallFailed) != "" {
+		t.Error("a connector call's outcome is visible to the backend")
+	}
+}
+
+func TestSearchKeyComesWithTheApps(t *testing.T) {
+	key := newKey(t)
+	handler := New(attest.Dev{}, key, testBackendPublic)
+	search := web.SearchRequest{Query: " "}
+	config := testApps
+	config.SearchKey = "key"
+	callAs(t, handler, key.PublicKey(), asBackend, MethodApps, config)
+	if result := call(t, handler, key.PublicKey(), MethodSearch, search); result.Error != web.ErrEmptyQuery.Error() {
+		t.Errorf("result = %+v", result)
+	}
+	if result := call(t, handler, key.PublicKey(), MethodFetch, web.FetchRequest{URL: "http://127.0.0.1/"}); result.Error != web.ErrFetchBlocked.Error() {
+		t.Errorf("fetch of a private address: %+v", result)
+	}
+}
+
+func TestBusyEnclaveRefusesInsteadOfQueueingForever(t *testing.T) {
+	c := calls{outgoing: make(chan struct{}, 1)}
+	release, err := c.takeOutgoingSlot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := c.takeOutgoingSlot(ended); !errors.Is(err, errBusy) {
+		t.Errorf("err = %v, want errBusy", err)
+	}
+	release()
+	if _, err := c.takeOutgoingSlot(context.Background()); err != nil {
+		t.Errorf("after release: %v", err)
+	}
+}
+
+func TestConnectionsPastTheLimitsAreClosed(t *testing.T) {
+	listener := &limitedListener{perAddr: map[netip.Addr]int{}}
+	one, two := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")
+	for range maxConnectionsPerAddr {
+		if !listener.take(one) {
+			t.Fatal("refused below the limit")
+		}
+	}
+	if listener.take(one) {
+		t.Error("one address went past its limit")
+	}
+	if !listener.take(two) {
+		t.Error("another address was refused")
+	}
+	listener.give(one)
+	if !listener.take(one) {
+		t.Error("a closed connection did not free its place")
+	}
+	listener.total = maxConnections
+	if listener.take(netip.MustParseAddr("192.0.2.3")) {
+		t.Error("the total limit did not hold")
+	}
+}
+
+func TestClosingAConnectionFreesItsPlaceOnce(t *testing.T) {
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener := LimitConnections(inner).(*limitedListener)
+	defer listener.Close()
+	dialed, err := net.Dial("tcp", inner.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dialed.Close()
+	conn, err := listener.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	conn.Close()
+	if listener.total != 0 || len(listener.perAddr) != 0 {
+		t.Errorf("total = %d, per address = %v", listener.total, listener.perAddr)
 	}
 }

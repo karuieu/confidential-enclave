@@ -1,12 +1,13 @@
 # confidential-enclave
 
-The part of Karui that runs inside an AMD SEV-SNP confidential VM. It will act
-for a user when their browser is closed (connectors first, scheduled tasks
-later) without the Karui servers or the hosting provider seeing the plaintext.
+The part of Karui that runs inside an AMD SEV-SNP confidential VM. It does on
+a user's behalf what their browser cannot do itself, without the Karui servers
+or the hosting provider seeing the plaintext: connector requests, web searches
+and reading web pages.
 
-Today it starts, creates a key that never leaves its memory, proves through
-SEV-SNP attestation which code holds that key, and sends connector requests
-that arrive encrypted to that key.
+It starts, creates a key that never leaves its memory, proves through SEV-SNP
+attestation which code holds that key, and runs the calls that arrive encrypted
+to that key.
 
 ## Layout
 
@@ -17,10 +18,10 @@ that arrive encrypted to that key.
 | `internal/attest` | producing and verifying attestation evidence |
 | `internal/channel` | encryption of requests to the attested key and of the replies |
 | `internal/backendauth` | the backend's signature on forwarded requests |
-| `internal/keys` | the users' feature keys, held in memory |
 | `internal/sessions` | answering each sealed request once |
 | `internal/relay` | sending a connector's request to its server |
 | `internal/apps` | signing users in to the apps Karui registered: the secrets and the token exchange |
+| `internal/web` | web search and reading web pages |
 | `internal/boot` | mounts, drivers and network when the program is the VM's init process |
 | `internal/server` | the enclave's HTTP surface |
 | `build/` | the reproducible boot image build |
@@ -126,20 +127,32 @@ sender, so neither the host nor anything on the way reads either.
 |---|---|
 | `ping` | proves the enclave holds the attested key |
 | `session` | opens the session the calls below have to name and returns its ID |
-| `provision` | hands the enclave one of a user's feature keys (`tasks`, `connectors`) and returns the key's ID |
-| `provisioned` | says whether the enclave still holds a key |
 | `relay` | sends a connector's request to its server and returns the answer |
 | `token` | trades a sign-in code or a refresh token for an app's tokens, with the app's client secret |
-| `apps` | hands the enclave the client secrets of Karui's registered apps |
+| `search` | runs a web search with the provider's key |
+| `fetch` | reads a web page and returns its text |
+| `apps` | hands the enclave the client secrets of Karui's registered apps and the search provider's key |
 
 `ping` is open to anyone. The other calls are answered only when the Karui
 backend signed the request for a signed-in account (Ed25519 over the account,
-the time and the body, in `X-Karui-*` headers; `internal/backendauth`). The
-backend's public key is `-backend-key`. `apps` is the one call the backend
-makes for itself, signed without an account under another label, so no
-account can pass for it. The backend says who is asking and
-nothing more: it cannot read the request, and an account holds at most one
-key per feature, so a stranger cannot fill the enclave's memory.
+the time and the body's hash, in `X-Karui-*` headers; `internal/backendauth`).
+The backend's public key is `-backend-key`. `apps` is the one call the backend
+makes for itself, signed without an account under another label, so no account
+can pass for it.
+
+The backend cannot read a call, so its signature also carries a grant, the kind
+of call it allowed after checking the plan and the limits: `connectors` for
+`relay` and `token`, `search`, `fetch`, or `session`. The enclave refuses a call
+of another kind. A search that did not run is the one outcome the enclave says
+in the clear, so the backend can give the allowance back.
+
+The account the backend names is a pseudonym that changes every hour. The host
+sees it next to the addresses the enclave contacts, and it must not be able to
+join one person's searches and pages over time.
+
+The port is open to the internet. The signature is checked before the body is
+read, a request without one may be 4 KiB, strangers have their own attestation
+limit, and connections are limited in total and per address.
 
 The backend and the link to it cannot read a sealed request, but either could
 send it again, and a repeated connector call sends the email a second time. So
@@ -152,7 +165,14 @@ to the clock.
 `relay` is for connector servers a browser cannot call itself. The browser
 seals the whole request, token included, and the enclave sends it: only to
 public addresses on port 443, with the headers an MCP client or an OAuth
-sign-in needs, and without following redirects. It keeps and logs nothing.
+sign-in needs, and without following redirects. It returns as soon as a stream
+holds the answer to the call, and refuses an answer above 4 MiB instead of
+cutting it. It keeps and logs nothing.
+
+`search` and `fetch` carry words from the user's conversation. The search
+provider gets the query and the enclave's address; a page gets a request from
+the enclave, only on a public address on port 80 or 443, checked again after
+every redirect. The host and the DNS server see which sites are contacted.
 The certificate roots are compiled into the program. The DNS server and the
 host see which server is called; the certificate decides who is reached.
 
@@ -162,12 +182,7 @@ inside the enclave, to a token address fixed in the program, so the user's
 tokens are seen by their browser and nobody else. The secrets are not in the
 image, which is public: the backend verifies the enclave's attestation and
 seals them to it with `apps`, again after every restart. Until then `token`
-answers that the app is not set up.
-
-A user's feature keys are made in the browser, one per feature, the first time
-the feature is used; the key that protects the account never reaches the
-enclave. Keys live only in memory, so after a restart each browser provisions
-them again.
+answers that the app is not set up and `search` that it is not available.
 
 ## Checks
 

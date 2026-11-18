@@ -175,9 +175,10 @@ provider gets the query and the enclave's address; a page gets a request from
 the enclave, only on a public address on port 80 or 443, checked again after
 every redirect. The host and the DNS server see which sites are contacted.
 Wikipedia articles, the ECB's exchange rates and MET Norway's forecasts have
-their own readers, which also build the card the app shows. MET gets rounded
-coordinates and never the name of the place; the ECB's daily file is shared by
-every user, so the ECB does not learn which currencies anyone asked about.
+their own readers, which also build the card the app shows. OpenStreetMap's
+Nominatim gets the name of the place and MET only its rounded coordinates; the
+ECB's daily file is shared by every user, so the ECB does not learn which
+currencies anyone asked about.
 The certificate roots are compiled into the program. The DNS server and the
 host see which server is called; the certificate decides who is reached.
 

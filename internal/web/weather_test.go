@@ -21,29 +21,41 @@ const metSample = `{"properties":{"meta":{"updated_at":"2026-11-16T23:20:38Z"},"
 	{"time":"2026-11-26T12:00:00Z","data":{"instant":{"details":{"air_temperature":3}}}}
 ]}}`
 
-const krakow = metForecastAddress + "?lat=50.0619474&lon=19.9368564&place=Krak%C3%B3w,Poland"
+type weatherCalls struct{ lookups, forecasts atomic.Int32 }
 
-func weatherClient(t *testing.T, forecasts *atomic.Int32) *Client {
+func weatherClient(t *testing.T, calls *weatherCalls, interval time.Duration) *Client {
 	t.Helper()
 	server := serve(t, func(w http.ResponseWriter, r *http.Request) {
-		forecasts.Add(1)
-		// The place's name stays in the enclave; MET gets rounded coordinates and nothing else.
-		if r.URL.Path != "/compact" || r.URL.RawQuery != "lat=50.06&lon=19.94" {
-			t.Errorf("MET got %s?%s", r.URL.Path, r.URL.RawQuery)
+		switch r.URL.Path {
+		case "/search":
+			calls.lookups.Add(1)
+			if r.URL.Query().Get("q") == "Nowhere" {
+				_, _ = w.Write([]byte(`[]`))
+				return
+			}
+			_, _ = w.Write([]byte(`[{"name":"Kraków","lat":"50.0619474","lon":"19.9368564","address":{"country":"Poland"}}]`))
+		case "/compact":
+			calls.forecasts.Add(1)
+			// The place's name goes only to the lookup; MET gets rounded coordinates and nothing else.
+			if r.URL.RawQuery != "lat=50.06&lon=19.94" {
+				t.Errorf("MET got %s", r.URL.RawQuery)
+			}
+			w.Header().Set("Expires", time.Now().Add(30*time.Minute).UTC().Format(http.TimeFormat))
+			_, _ = w.Write([]byte(metSample))
+		default:
+			http.NotFound(w, r)
 		}
-		w.Header().Set("Expires", time.Now().Add(30*time.Minute).UTC().Format(http.TimeFormat))
-		_, _ = w.Write([]byte(metSample))
 	})
 	client := New(allowAnyAddr)
-	client.weather = newWeatherSources(server.URL + "/compact")
+	client.weather = newWeatherSources(server.URL+"/search", server.URL+"/compact", interval)
 	return client
 }
 
 func TestFetchGivesTheWeatherForAPlace(t *testing.T) {
-	var forecasts atomic.Int32
-	client := weatherClient(t, &forecasts)
+	var calls weatherCalls
+	client := weatherClient(t, &calls, time.Millisecond)
 
-	got, err := client.Fetch(context.Background(), FetchRequest{URL: krakow})
+	got, err := client.Fetch(context.Background(), FetchRequest{URL: metForecastAddress + "?place=Krak%C3%B3w,Poland"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +68,7 @@ func TestFetchGivesTheWeatherForAPlace(t *testing.T) {
 			{Date: "2026-11-17", Icon: "rain", High: 4, Low: 0},
 			{Date: "2026-11-19", Icon: "thunder", High: 11, Low: 11},
 		}},
-		Source: "MET Norway",
+		Source: "MET Norway · OpenStreetMap",
 		AsOf:   "2026-11-16T23:20:38Z",
 	}
 	if got.Card == nil || !reflect.DeepEqual(*got.Card, want) || got.URL != "https://www.yr.no/en/forecast/daily-table/50.06,19.94" {
@@ -69,30 +81,45 @@ func TestFetchGivesTheWeatherForAPlace(t *testing.T) {
 			t.Errorf("the model's text lacks %q:\n%s", part, got.Text)
 		}
 	}
-	if _, err := client.Fetch(context.Background(), FetchRequest{URL: krakow}); err != nil || forecasts.Load() != 1 {
-		t.Errorf("the same place again must come from the cache: %d forecasts, %v", forecasts.Load(), err)
+	if _, err := client.Fetch(context.Background(), FetchRequest{URL: metForecastAddress + "?place=KRAKÓW,POLAND"}); err != nil ||
+		calls.lookups.Load() != 1 || calls.forecasts.Load() != 1 {
+		t.Errorf("the same place again must come from the caches: %d lookups, %d forecasts, %v", calls.lookups.Load(), calls.forecasts.Load(), err)
+	}
+	if _, err := client.Fetch(context.Background(), FetchRequest{URL: metForecastAddress + "?place=Nowhere"}); !errors.Is(err, ErrFetchNoPlace) {
+		t.Errorf("an unknown place: %v, want ErrFetchNoPlace", err)
 	}
 }
 
-func TestWeatherNeedsAPlaceAndItsCoordinates(t *testing.T) {
-	var forecasts atomic.Int32
-	client := weatherClient(t, &forecasts)
-	for _, query := range []string{
-		"?place=Krak%C3%B3w,Poland",
-		"?lat=50.06&lon=19.94",
-		"?lat=50.06&lon=19.94&place=+,+",
-		"?lat=91&lon=19.94&place=Nowhere",
-		"?lat=50.06&lon=181&place=Nowhere",
-		"?lat=NaN&lon=19.94&place=Nowhere",
-		"?lat=50.06&lon=Inf&place=Nowhere",
-		"?lat=north&lon=19.94&place=Nowhere",
-	} {
-		if _, err := client.Fetch(context.Background(), FetchRequest{URL: metForecastAddress + query}); !errors.Is(err, ErrFetchNoPlace) {
-			t.Errorf("%s: error = %v, want ErrFetchNoPlace", query, err)
+func TestNominatimGetsOneRequestPerInterval(t *testing.T) {
+	var calls weatherCalls
+	interval := 80 * time.Millisecond
+	client := weatherClient(t, &calls, interval)
+	start := time.Now()
+	for _, name := range []string{"Kraków", "Krakow", "Cracow"} {
+		if _, err := client.weather.find(context.Background(), client, name); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if forecasts.Load() != 0 {
-		t.Errorf("MET was asked %d times", forecasts.Load())
+	if elapsed := time.Since(start); elapsed < 2*interval {
+		t.Errorf("three lookups took %v; Nominatim allows one per interval of %v", elapsed, interval)
+	}
+}
+
+func TestLookupGivesUpInsteadOfHoldingItsPlaceInTheQueue(t *testing.T) {
+	var calls weatherCalls
+	client := weatherClient(t, &calls, time.Hour)
+	if _, err := client.weather.find(context.Background(), client, "Kraków"); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, err := client.weather.find(context.Background(), client, "Krakow"); !errors.Is(err, ErrFetchFailed) {
+		t.Errorf("error = %v, want ErrFetchFailed", err)
+	}
+	if waited := time.Since(start); waited > nominatimWait {
+		t.Errorf("waited %v", waited)
+	}
+	if calls.lookups.Load() != 1 {
+		t.Errorf("%d lookups reached Nominatim", calls.lookups.Load())
 	}
 }
 

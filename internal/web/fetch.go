@@ -35,7 +35,7 @@ var (
 	ErrFetchPageStatus  = errors.New("the page answered with an error")
 	ErrFetchNotImage    = errors.New("the address isn't a JPEG, PNG or WebP image under 1 MB")
 	ErrFetchNoRate      = errors.New("the ECB publishes no reference rate for that currency or amount")
-	ErrFetchNoPlace     = errors.New("the address needs the place's name and its coordinates")
+	ErrFetchNoPlace     = errors.New("no place with that name was found")
 )
 
 type FetchRequest struct {

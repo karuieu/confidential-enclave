@@ -67,7 +67,7 @@ func New(allowAddr func(netip.AddrPort) bool) *Client {
 		pages:          &http.Client{Timeout: fetchTimeout, Transport: relay.Transport(fetchTimeout, allowAddr), CheckRedirect: checkRedirect},
 		searchEndpoint: searchEndpoint,
 		ecbRates:       newECBRatesCache(ecbRatesAddress),
-		weather:        newWeatherSources(metForecastAddress),
+		weather:        newWeatherSources(nominatimAddress, metForecastAddress, nominatimInterval),
 	}
 }
 

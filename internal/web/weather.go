@@ -8,13 +8,20 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/time/rate"
 )
 
 const (
 	metForecastAddress = "https://api.met.no/weatherapi/locationforecast/2.0/compact"
+	nominatimAddress   = "https://nominatim.openstreetmap.org/search"
+	// Nominatim allows one request a second (https://operations.osmfoundation.org/policies/nominatim/).
+	nominatimInterval = time.Second
+	// A lookup holds one of the enclave's places for outgoing calls, so it does not queue for long.
+	nominatimWait = 5 * time.Second
+	placesFor     = 24 * time.Hour
 	// MET asks clients to wait for the Expires header; these bound it when the header is missing or odd.
 	forecastAtLeast = 5 * time.Minute
 	forecastAtMost  = time.Hour
@@ -44,45 +51,29 @@ type forecastStep struct {
 	hours         int
 }
 
-// Forecasts come from MET Norway. It sees only coordinates rounded to about a kilometre and the enclave's address, so
-// it learns a town, never a user.
+// Places come from OpenStreetMap's Nominatim, forecasts from MET Norway. Both only ever see the enclave, and the
+// coordinates are rounded to about a kilometre, so they learn a town, never a user.
 type weatherSources struct {
-	met       string
-	forecasts *ttlCache[forecast]
+	nominatim, met string
+	lookups        *rate.Limiter
+	places         *ttlCache[place]
+	forecasts      *ttlCache[forecast]
 }
 
-func newWeatherSources(met string) *weatherSources {
-	return &weatherSources{met: met, forecasts: newTTLCache[forecast](weatherEntries)}
+func newWeatherSources(nominatim, met string, interval time.Duration) *weatherSources {
+	return &weatherSources{
+		nominatim: nominatim, met: met, lookups: rate.NewLimiter(rate.Every(interval), 1),
+		places: newTTLCache[place](weatherEntries), forecasts: newTTLCache[forecast](weatherEntries),
+	}
 }
 
 func isMETForecast(u *url.URL) bool {
-	return u.Hostname() == "api.met.no" && u.Path == "/weatherapi/locationforecast/2.0/compact"
-}
-
-// The model names the place and gives its coordinates, so no place lookup service learns what anyone asks about.
-func placeFrom(query url.Values) (place, error) {
-	var parts []string
-	for _, part := range strings.Split(query.Get("place"), ",") {
-		if part = strings.TrimSpace(part); part != "" {
-			parts = append(parts, part)
-		}
-	}
-	name := cardText(strings.Join(parts, ", "), cardMaxTitleChars)
-	lat, latErr := strconv.ParseFloat(query.Get("lat"), 64)
-	lon, lonErr := strconv.ParseFloat(query.Get("lon"), 64)
-	if name == "" || latErr != nil || lonErr != nil || !within(lat, 90) || !within(lon, 180) {
-		return place{}, ErrFetchNoPlace
-	}
-	return place{name: name, lat: math.Round(lat*100) / 100, lon: math.Round(lon*100) / 100}, nil
-}
-
-// False for NaN too.
-func within(value, limit float64) bool {
-	return value >= -limit && value <= limit
+	return u.Hostname() == "api.met.no" && u.Path == "/weatherapi/locationforecast/2.0/compact" &&
+		strings.TrimSpace(u.Query().Get("place")) != ""
 }
 
 func readMETForecast(ctx context.Context, c *Client, u *url.URL) (FetchResponse, error) {
-	where, err := placeFrom(u.Query())
+	where, err := c.weather.find(ctx, c, strings.TrimSpace(u.Query().Get("place")))
 	if err != nil {
 		return FetchResponse{}, err
 	}
@@ -103,7 +94,7 @@ func readMETForecast(ctx context.Context, c *Client, u *url.URL) (FetchResponse,
 		Weather: &WeatherCard{
 			Icon: weatherIcon(now.symbol), Temperature: wholeDegrees(now.temperature), Condition: symbolWords(now.symbol), Days: days,
 		},
-		Source: "MET Norway",
+		Source: "MET Norway · OpenStreetMap",
 		AsOf:   f.updated.Format(time.RFC3339),
 	}
 	var text strings.Builder
@@ -191,6 +182,49 @@ var iconWords = map[string]string{
 
 func yrAddress(p place) string {
 	return fmt.Sprintf("https://www.yr.no/en/forecast/daily-table/%.2f,%.2f", p.lat, p.lon)
+}
+
+func (w *weatherSources) find(ctx context.Context, c *Client, name string) (place, error) {
+	key := strings.ToLower(name)
+	if hit, ok := w.places.get(key, time.Now()); ok {
+		return hit, nil
+	}
+	if err := w.waitForNominatim(ctx); err != nil {
+		return place{}, err
+	}
+	query := url.Values{"q": {name}, "format": {"jsonv2"}, "limit": {"1"}, "addressdetails": {"1"}, "accept-language": {"en"}}
+	var results []struct {
+		Name    string `json:"name"`
+		Lat     string `json:"lat"`
+		Lon     string `json:"lon"`
+		Address struct {
+			Country string `json:"country"`
+		} `json:"address"`
+	}
+	if err := c.getJSON(ctx, w.nominatim+"?"+query.Encode(), &results); err != nil {
+		return place{}, err
+	}
+	if len(results) == 0 {
+		return place{}, ErrFetchNoPlace
+	}
+	r := results[0]
+	var p place
+	if _, err := fmt.Sscanf(r.Lat+" "+r.Lon, "%g %g", &p.lat, &p.lon); err != nil {
+		return place{}, ErrFetchFailed
+	}
+	p.lat, p.lon = math.Round(p.lat*100)/100, math.Round(p.lon*100)/100
+	p.name = cardText(strings.Join(nonEmpty(r.Name, r.Address.Country), ", "), cardMaxTitleChars)
+	w.places.put(key, p, time.Now(), placesFor)
+	return p, nil
+}
+
+func (w *weatherSources) waitForNominatim(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, nominatimWait)
+	defer cancel()
+	if err := w.lookups.Wait(ctx); err != nil {
+		return ErrFetchFailed
+	}
+	return nil
 }
 
 func (w *weatherSources) forecast(ctx context.Context, c *Client, p place) (forecast, error) {
@@ -307,4 +341,14 @@ func weatherIcon(code string) string {
 		return "clear"
 	}
 	return ""
+}
+
+func nonEmpty(parts ...string) []string {
+	kept := parts[:0]
+	for _, p := range parts {
+		if p != "" {
+			kept = append(kept, p)
+		}
+	}
+	return kept
 }

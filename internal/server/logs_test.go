@@ -35,7 +35,6 @@ func TestCallsNeverLogContent(t *testing.T) {
 		"search that is not set up":      {MethodSearch, testAccount, web.SearchRequest{Query: canary}},
 		"fetch of a refused address":     {MethodFetch, testAccount, web.FetchRequest{URL: "https://127.0.0.1/" + canary}},
 		"fetch with a malformed address": {MethodFetch, testAccount, web.FetchRequest{URL: "::" + canary}},
-		"weather without coordinates":    {MethodFetch, testAccount, web.FetchRequest{URL: "https://api.met.no/weatherapi/locationforecast/2.0/compact?place=" + canary}},
 		"exchange rate of a bad amount":  {MethodFetch, testAccount, web.FetchRequest{URL: "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml?from=USD&to=PLN&amount=" + canary}},
 		"image on a refused address":     {MethodImage, testAccount, web.FetchRequest{URL: "https://127.0.0.1/" + canary + ".png"}},
 		"malformed params":               {MethodRelay, testAccount, canary},

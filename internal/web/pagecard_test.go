@@ -114,8 +114,8 @@ func TestSiteKeys(t *testing.T) {
 	}
 }
 
-func TestReadWikipediaAddsTheSummaryCard(t *testing.T) {
-	summaryUp := true
+func TestReadWikipediaAddsTheArticleCard(t *testing.T) {
+	summaryUp, mediaUp := true, true
 	wiki := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.EscapedPath() {
 		case "/api/rest_v1/page/summary/Zamek_Kr%C3%B3lewski":
@@ -123,8 +123,22 @@ func TestReadWikipediaAddsTheSummaryCard(t *testing.T) {
 				http.Error(w, "down", http.StatusServiceUnavailable)
 				return
 			}
-			_, _ = w.Write([]byte(`{"title":"Zamek Królewski","extract":"A royal castle in Warsaw.",
+			_, _ = w.Write([]byte(`{"title":"Zamek Królewski","description":"royal castle in Warsaw","extract":"A royal castle in Warsaw.",
 				"thumbnail":{"source":"https://upload.wikimedia.org/castle.jpg"}}`))
+		case "/api/rest_v1/page/media-list/Zamek_Kr%C3%B3lewski":
+			if !mediaUp {
+				http.Error(w, "down", http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = w.Write([]byte(`{"items":[
+				{"type":"image","title":"File:Castle_square.jpg","showInGallery":true,"caption":{"text":"The castle from the square"},"srcset":[{"src":"//upload.wikimedia.org/square.jpg"}]},
+				{"type":"image","title":"File:Coat_of_arms.svg","showInGallery":true,"srcset":[{"src":"//upload.wikimedia.org/arms.svg"}]},
+				{"type":"video","title":"File:Tour.webm","showInGallery":true,"srcset":[{"src":"//upload.wikimedia.org/tour.webm"}]},
+				{"type":"image","title":"File:Icon.png","showInGallery":false,"srcset":[{"src":"//upload.wikimedia.org/icon.png"}]},
+				{"type":"image","title":"Plik:Throne_room_1939.jpg","showInGallery":true,"srcset":[{"src":"//upload.wikimedia.org/throne.jpg"}]},
+				{"type":"image","title":"File:A.jpg","showInGallery":true,"srcset":[{"src":"//upload.wikimedia.org/a.jpg"}]},
+				{"type":"image","title":"File:B.jpg","showInGallery":true,"srcset":[{"src":"//upload.wikimedia.org/b.jpg"}]},
+				{"type":"image","title":"File:C.jpg","showInGallery":true,"srcset":[{"src":"//upload.wikimedia.org/c.jpg"}]}]}`))
 		case "/wiki/Zamek_Kr%C3%B3lewski":
 			w.Header().Set("Content-Type", "text/html")
 			_, _ = w.Write([]byte(`<title>Zamek Królewski – Wikipedia</title><p>The castle was rebuilt in 1984.</p>`))
@@ -135,11 +149,23 @@ func TestReadWikipediaAddsTheSummaryCard(t *testing.T) {
 	t.Cleanup(wiki.Close)
 	s := New(allowAnyAddr)
 	article, _ := url.Parse(wiki.URL + "/wiki/Zamek_Kr%C3%B3lewski")
-	want := PageCard{Title: "Zamek Królewski", Description: "A royal castle in Warsaw.", Image: "https://upload.wikimedia.org/castle.jpg"}
+	photo := func(caption, file string) CardPhoto {
+		return CardPhoto{Caption: caption, Image: "http://upload.wikimedia.org/" + file}
+	}
+	want := PageCard{Title: "Zamek Królewski", Description: "royal castle in Warsaw", Photos: []CardPhoto{
+		photo("The castle from the square", "square.jpg"), photo("Throne room 1939", "throne.jpg"), photo("A", "a.jpg"), photo("B", "b.jpg"),
+	}}
 
 	got, err := readWikipedia(context.Background(), s, article)
 	if err != nil || got.Card == nil || !reflect.DeepEqual(*got.Card, want) || got.Text != "The castle was rebuilt in 1984." {
-		t.Fatalf("article: %+v %v", got, err)
+		t.Fatalf("article: %+v %v", got.Card, err)
+	}
+
+	mediaUp = false
+	got, err = readWikipedia(context.Background(), s, article)
+	thumbnail := []CardPhoto{{Caption: "Zamek Królewski", Image: "https://upload.wikimedia.org/castle.jpg"}}
+	if err != nil || got.Card == nil || !reflect.DeepEqual(got.Card.Photos, thumbnail) || got.Card.Image != "" {
+		t.Errorf("without the picture list the summary's thumbnail stands in: %+v %v", got.Card, err)
 	}
 
 	missing, _ := url.Parse(wiki.URL + "/wiki/Gone")

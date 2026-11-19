@@ -23,13 +23,20 @@ type PageCard struct {
 	Description string `json:"description,omitempty"`
 	// The browser loads it through Image: the app's CSP allows no image host, and a direct load would show the user's
 	// address and the page to the image host.
-	Image    string        `json:"image,omitempty"`
+	Image string `json:"image,omitempty"`
+	// An encyclopedia article's pictures, loaded through Image like the one above.
+	Photos   []CardPhoto   `json:"photos,omitempty"`
 	Weather  *WeatherCard  `json:"weather,omitempty"`
 	Exchange *ExchangeCard `json:"exchange,omitempty"`
 	// Who the data comes from, when the page's own domain doesn't say it.
 	Source string `json:"source,omitempty"`
 	// When the data holds: a day (2026-11-16) or a moment (2026-11-16T23:20:38Z).
 	AsOf string `json:"as_of,omitempty"`
+}
+
+type CardPhoto struct {
+	Caption string `json:"caption"`
+	Image   string `json:"image"`
 }
 
 // WeatherCard has temperatures in whole degrees Celsius. Icon is one of the app's weather icons: clear, clear-night,

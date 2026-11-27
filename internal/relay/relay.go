@@ -53,8 +53,7 @@ type Response struct {
 	Body            string `json:"body"`
 }
 
-// Only what an MCP client and an OAuth sign-in send. Cookies, Host and
-// forwarding headers never pass.
+// Cookies, Host and forwarding headers never pass.
 var passedHeaders = map[string]bool{
 	"Accept":               true,
 	"Authorization":        true,
@@ -62,6 +61,7 @@ var passedHeaders = map[string]bool{
 	"Last-Event-Id":        true,
 	"Mcp-Protocol-Version": true,
 	"Mcp-Session-Id":       true,
+	"Prefer":               true,
 }
 
 // Ranges that IsGlobalUnicast and IsPrivate let through but that never hold a

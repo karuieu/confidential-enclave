@@ -20,11 +20,13 @@ import (
 // The token address is fixed here and never taken from a request, because
 // the client secret goes with every exchange.
 var tokenURLs = map[string]string{
-	"github":  "https://github.com/login/oauth/access_token",
-	"google":  "https://oauth2.googleapis.com/token",
-	"asana":   "https://app.asana.com/-/oauth_token",
-	"hubspot": "https://mcp.hubspot.com/oauth/v3/token",
-	"slack":   "https://slack.com/api/oauth.v2.user.access",
+	"github":    "https://github.com/login/oauth/access_token",
+	"google":    "https://oauth2.googleapis.com/token",
+	"asana":     "https://app.asana.com/-/oauth_token",
+	"hubspot":   "https://mcp.hubspot.com/oauth/v3/token",
+	"slack":     "https://slack.com/api/oauth.v2.user.access",
+	"microsoft": "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+	"dropbox":   "https://api.dropboxapi.com/oauth2/token",
 }
 
 // The app shows these messages to the user as they are.

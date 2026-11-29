@@ -96,7 +96,7 @@ func run(dev bool, listen string, backendKey ed25519.PublicKey) error {
 		IdleTimeout:    idleTimeout,
 		MaxHeaderBytes: maxHeaderBytes,
 	}
-	return srv.Serve(listener)
+	return srv.Serve(server.LimitConnections(listener))
 }
 
 func openAttester(dev bool) (attest.Attester, error) {

@@ -43,6 +43,8 @@ type Config struct {
 	// RedirectURI is where every app sends the user back after a sign-in.
 	RedirectURI string         `json:"redirect_uri"`
 	Apps        map[string]App `json:"apps"`
+	// SearchKey is the web search provider's key, a secret like the apps'.
+	SearchKey string `json:"search_key,omitempty"`
 }
 
 // TokenRequest has the shape the backend's own exchange took, so the app

@@ -4,7 +4,10 @@
 package relay
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -24,8 +27,10 @@ const (
 	timeout       = 60 * time.Second
 	maxURLChars   = 2048
 	maxReplyBytes = 4 << 20
+	httpPort      = 80
 	httpsPort     = 443
-	userAgent     = "Karui/1.0 (+https://karui.eu)"
+	// UserAgent names Karui to every server the enclave calls.
+	UserAgent = "Karui/1.0 (+https://karui.eu)"
 )
 
 // The app shows these messages to the user as they are.
@@ -34,6 +39,7 @@ var (
 	ErrUnreachable    = errors.New("Couldn't reach the server.")
 	ErrTimeout        = errors.New("The server took too long to answer.")
 	ErrInvalidRequest = errors.New("That request isn't valid.")
+	ErrTooLarge       = errors.New("The server's answer was too large.")
 )
 
 // Request and Response have the shape the browser's connector frame uses, so
@@ -77,10 +83,16 @@ var nonPublicPrefixes = []netip.Prefix{
 // IsPublicHTTPS keeps the enclave from becoming a way into its host's
 // network: loopback, private ranges, link-local and other ports are refused.
 func IsPublicHTTPS(ap netip.AddrPort) bool {
-	if ap.Port() != httpsPort {
-		return false
-	}
-	addr := ap.Addr().Unmap()
+	return ap.Port() == httpsPort && isPublic(ap.Addr())
+}
+
+// IsPublicWeb also lets web pages be read over plain http.
+func IsPublicWeb(ap netip.AddrPort) bool {
+	return (ap.Port() == httpPort || ap.Port() == httpsPort) && isPublic(ap.Addr())
+}
+
+func isPublic(addr netip.Addr) bool {
+	addr = addr.Unmap()
 	if !addr.IsGlobalUnicast() || addr.IsPrivate() {
 		return false
 	}
@@ -97,7 +109,7 @@ type Relay struct {
 }
 
 func New(allowAddr func(netip.AddrPort) bool) *Relay {
-	return &Relay{client: newClient(transport(allowAddr))}
+	return &Relay{client: newClient(Transport(timeout, allowAddr))}
 }
 
 // A redirect goes back to the caller like any other answer: following it
@@ -110,9 +122,9 @@ func newClient(transport http.RoundTripper) *http.Client {
 	}
 }
 
-// The check runs at dial time, after DNS, for every connection, so a name
-// that resolves to an internal address is refused too.
-func transport(allowAddr func(netip.AddrPort) bool) *http.Transport {
+// Transport checks the address at dial time, after DNS, for every connection,
+// so a name that resolves to an internal address is refused too.
+func Transport(timeout time.Duration, allowAddr func(netip.AddrPort) bool) *http.Transport {
 	dialer := &net.Dialer{
 		Timeout: timeout,
 		Control: func(_, address string, _ syscall.RawConn) error {
@@ -144,9 +156,9 @@ func (r *Relay) Forward(ctx context.Context, request Request) (Response, error) 
 		return Response{}, sendError(err)
 	}
 	defer res.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(res.Body, maxReplyBytes))
+	body, err := readReply(res, requestID(request.Body))
 	if err != nil {
-		return Response{}, sendError(err)
+		return Response{}, err
 	}
 	return Response{
 		Status:          res.StatusCode,
@@ -155,6 +167,75 @@ func (r *Relay) Forward(ctx context.Context, request Request) (Response, error) 
 		WWWAuthenticate: res.Header.Get("WWW-Authenticate"),
 		Body:            string(body),
 	}, nil
+}
+
+// requestID is the JSON-RPC id of a call; other bodies have none.
+func requestID(body string) json.RawMessage {
+	var call struct {
+		ID json.RawMessage `json:"id"`
+	}
+	if json.Unmarshal([]byte(body), &call) != nil {
+		return nil
+	}
+	return call.ID
+}
+
+func readReply(res *http.Response, id json.RawMessage) ([]byte, error) {
+	limited := io.LimitReader(res.Body, maxReplyBytes+1)
+	var body []byte
+	var err error
+	if id != nil && strings.Contains(res.Header.Get("Content-Type"), "text/event-stream") {
+		body, err = readUntilAnswer(limited, id)
+	} else {
+		body, err = io.ReadAll(limited)
+	}
+	if err != nil {
+		return nil, sendError(err)
+	}
+	if len(body) > maxReplyBytes {
+		return nil, ErrTooLarge
+	}
+	return body, nil
+}
+
+// readUntilAnswer stops at the event that answers the call: an MCP server may
+// keep the stream open after it, and waiting for the end would lose the answer.
+func readUntilAnswer(stream io.Reader, id json.RawMessage) ([]byte, error) {
+	reader := bufio.NewReader(stream)
+	var body, data []byte
+	for {
+		line, err := reader.ReadBytes('\n')
+		body = append(body, line...)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		text := bytes.TrimRight(line, "\r\n")
+		if value, isData := bytes.CutPrefix(text, []byte("data:")); isData {
+			data = append(data, bytes.TrimPrefix(value, []byte(" "))...)
+			data = append(data, '\n')
+		}
+		if len(text) == 0 {
+			if answers(data, id) {
+				return body, nil
+			}
+			data = data[:0]
+		}
+		if err != nil {
+			return body, nil
+		}
+	}
+}
+
+func answers(data []byte, id json.RawMessage) bool {
+	var message struct {
+		ID     json.RawMessage `json:"id"`
+		Result json.RawMessage `json:"result"`
+		Error  json.RawMessage `json:"error"`
+	}
+	if json.Unmarshal(data, &message) != nil {
+		return false
+	}
+	return bytes.Equal(message.ID, id) && (message.Result != nil || message.Error != nil)
 }
 
 func outgoing(ctx context.Context, request Request) (*http.Request, error) {
@@ -183,7 +264,7 @@ func outgoing(ctx context.Context, request Request) (*http.Request, error) {
 			out.Header.Set(name, value)
 		}
 	}
-	out.Header.Set("User-Agent", userAgent)
+	out.Header.Set("User-Agent", UserAgent)
 	return out, nil
 }
 

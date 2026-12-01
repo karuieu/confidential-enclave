@@ -6,8 +6,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
+	"time"
 )
 
 func tlsServer(t *testing.T, handler http.HandlerFunc) *httptest.Server {
@@ -90,7 +92,7 @@ func TestPassesOnlyMCPHeaders(t *testing.T) {
 			t.Errorf("%s reached the server", name)
 		}
 	}
-	if got.Get("User-Agent") != userAgent {
+	if got.Get("User-Agent") != UserAgent {
 		t.Errorf("User-Agent = %q", got.Get("User-Agent"))
 	}
 	if body != call {
@@ -133,5 +135,79 @@ func TestAllowsOnlyMCPMethods(t *testing.T) {
 		if _, err := relayFor(server).Forward(context.Background(), Request{URL: server.URL, Method: method}); !errors.Is(err, ErrInvalidRequest) {
 			t.Errorf("%q error = %v, want ErrInvalidRequest", method, err)
 		}
+	}
+}
+
+func TestAnswerInAStreamLeftOpenComesBackAtOnce(t *testing.T) {
+	const answer = `data: {"jsonrpc":"2.0","id":7,"result":{"ok":true}}` + "\n\n"
+	server := tlsServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(`data: {"jsonrpc":"2.0","method":"notifications/progress"}` + "\n\n"))
+		_, _ = w.Write([]byte(`data: {"jsonrpc":"2.0","id":7,"method":"ping"}` + "\n\n"))
+		_, _ = w.Write([]byte(answer))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	})
+	started := time.Now()
+	reply, err := relayFor(server).Forward(context.Background(), Request{URL: server.URL, Body: `{"jsonrpc":"2.0","id":7,"method":"tools/list"}`})
+	if err != nil {
+		t.Fatalf("Forward: %v", err)
+	}
+	if !strings.HasSuffix(reply.Body, answer) {
+		t.Errorf("body = %q", reply.Body)
+	}
+	if waited := time.Since(started); waited > timeout/2 {
+		t.Errorf("waited %s for a stream that stayed open", waited)
+	}
+}
+
+func TestStreamThatEndsWithoutTheAnswerIsReturnedWhole(t *testing.T) {
+	const stream = `data: {"jsonrpc":"2.0","id":1,"result":{}}` + "\n\n" + "data: unfinished"
+	server := tlsServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(stream))
+	})
+	reply, err := relayFor(server).Forward(context.Background(), Request{URL: server.URL, Body: `{"id":2}`})
+	if err != nil || reply.Body != stream {
+		t.Errorf("reply = %q, err = %v", reply.Body, err)
+	}
+}
+
+func TestAnswerAboveTheLimitIsRefusedNotCut(t *testing.T) {
+	size := maxReplyBytes
+	server := tlsServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(strings.Repeat("a", size)))
+	})
+	reply, err := relayFor(server).Forward(context.Background(), Request{URL: server.URL})
+	if err != nil || len(reply.Body) != maxReplyBytes {
+		t.Fatalf("at the limit: %d bytes, err = %v", len(reply.Body), err)
+	}
+	size = maxReplyBytes + 1
+	if _, err := relayFor(server).Forward(context.Background(), Request{URL: server.URL}); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("above the limit: err = %v, want ErrTooLarge", err)
+	}
+}
+
+func TestPublicWebAllowsPlainHTTPToo(t *testing.T) {
+	for address, want := range map[string]bool{
+		"8.8.8.8:80":      true,
+		"8.8.8.8:443":     true,
+		"8.8.8.8:8080":    false,
+		"10.0.0.1:80":     false,
+		"127.0.0.1:443":   false,
+		"169.254.1.1:80":  false,
+		"100.64.0.1:443":  false,
+		"[::1]:443":       false,
+		"172.16.0.1:443":  false,
+		"198.18.0.1:443":  false,
+		"240.0.0.1:443":   false,
+		"192.168.0.1:443": false,
+	} {
+		if got := IsPublicWeb(netip.MustParseAddrPort(address)); got != want {
+			t.Errorf("IsPublicWeb(%s) = %v, want %v", address, got, want)
+		}
+	}
+	if IsPublicHTTPS(netip.MustParseAddrPort("8.8.8.8:80")) {
+		t.Error("connector calls went to plain http")
 	}
 }

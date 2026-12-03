@@ -15,16 +15,13 @@ import (
 
 const reportDataDomain = "karui-enclave-attestation-v1\x00"
 
-// snpDocument carries the public key next to the report because the report
-// only has room for a 64-byte digest.
+// snpDocument carries the public key separately from the report's 64-byte digest.
 type snpDocument struct {
 	// Report is the signed report followed by the host's certificate table.
 	Report    []byte `json:"report"`
 	PublicKey []byte `json:"public_key"`
-	// ChipCert is the certificate (VCEK, DER) of the key that signed the
-	// report. AMD signs it, so the enclave can pass it on but not forge it;
-	// a verifier that cannot reach AMD, like a browser, needs it here. It is
-	// missing until the enclave has fetched it.
+	// ChipCert is the AMD-signed VCEK in DER form, for browsers that cannot fetch it from AMD.
+	// It is omitted until available.
 	ChipCert []byte `json:"chip_cert,omitempty"`
 }
 
@@ -55,8 +52,6 @@ func (s *SNP) Attest(nonce, publicKey []byte) (Evidence, error) {
 	return Evidence{Platform: PlatformSNP, Document: document}, nil
 }
 
-// chipCert returns the certificate from the host's table, or else the one
-// fetched from AMD.
 func (s *SNP) chipCert(rawReport []byte) []byte {
 	attestation, err := abi.ReportCertsToProto(rawReport)
 	if err != nil {
@@ -75,8 +70,7 @@ func (s *SNP) chipCert(rawReport []byte) []byte {
 	return s.chipCerts.at(kds.VCEKCertURL(generation, report.GetChipId(), kds.TCBVersion(report.GetReportedTcb())))
 }
 
-// chipCerts holds the chip's certificate. The certificate changes only with
-// the host's firmware, so one is kept, under the AMD address it came from.
+// chipCerts caches one certificate, keyed by its firmware-specific AMD URL.
 type chipCerts struct {
 	mu       sync.Mutex
 	url      string
@@ -85,8 +79,7 @@ type chipCerts struct {
 	get      func(url string) ([]byte, error)
 }
 
-// at returns the certificate AMD serves at the address, or nil while it is
-// being fetched. It never waits for AMD: an attestation has to stay quick.
+// at returns nil while fetching the certificate so attestation can proceed.
 func (c *chipCerts) at(url string) []byte {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -112,8 +105,7 @@ func (c *chipCerts) fetch(url string) {
 	c.url, c.cert = url, cert
 }
 
-// reportData is what the signed report commits to. The nonce has a fixed
-// size, so the split between nonce and key is unambiguous.
+// The fixed nonce size makes the boundary between the nonce and public key unambiguous.
 func reportData(nonce, publicKey []byte) [sha512.Size]byte {
 	hash := sha512.New()
 	hash.Write([]byte(reportDataDomain))

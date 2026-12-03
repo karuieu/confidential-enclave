@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds out/enclave.efi and out/measurements.json from the commit at HEAD.
+# Builds out/enclave.efi and out/measurements.json from the current checkout.
 # Needs git and Docker with buildx, on Linux x86_64.
 #
 #   build/build.sh --ip <address> --gateway <address> --dns <address> --backend-key <hex> [--dev] [--dirty]
@@ -33,9 +33,8 @@ if [[ -z "${dirty}" && -n "$(git status --porcelain .)" ]]; then
   exit 1
 fi
 
-# The command line is measured with the image. The program logs to the last
-# console listed, the one the provider's panel shows. panic=10 restarts the VM
-# if the program stops.
+# The kernel command line is measured. The provider's panel shows the last console.
+# panic=10 reboots ten seconds after init exits and the kernel panics.
 cmdline="console=ttyS0 console=tty0 panic=10 karui.ip=${ip} karui.gw=${gateway} karui.dns=${dns} karui.backend=${backend_key}${dev:+ karui.dev}"
 
 # File times inside the image are measured, so they come from the commit.

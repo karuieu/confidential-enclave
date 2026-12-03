@@ -14,9 +14,7 @@ import (
 
 const canary = "canary-7f3c1e"
 
-// The enclave opens what the backend cannot read: connector calls, tokens, app secrets, searches, page addresses. A failing call is where
-// someone is most likely to add a debugging log line, and the host reads the console, so every call runs with all
-// log levels on and none of what it carried may reach the logs.
+// The host can read the console. Check failing sealed calls for leaked input with debug logs enabled.
 func TestCallsNeverLogContent(t *testing.T) {
 	calls := map[string]struct {
 		method  string

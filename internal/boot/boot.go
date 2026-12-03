@@ -1,7 +1,6 @@
 //go:build linux
 
-// Package boot does the work of an init system when the enclave runs as the
-// only process of the VM: mounts, drivers and the network.
+// Package boot sets up mounts, drivers, and networking for the enclave's init process.
 package boot
 
 import (
@@ -29,13 +28,11 @@ const (
 	linkPollEvery   = 100 * time.Millisecond
 )
 
-// Settings come from the kernel command line, which is part of the launch
-// measurement: the host cannot change them without changing the measurement.
+// Settings come from the kernel command line, which is included in the launch measurement.
 type Settings struct {
 	Address net.IP
 	Gateway net.IP
-	// DNS is the resolver for the names of connectors' servers. Its answers
-	// are not trusted: the server's certificate decides who is reached.
+	// DNS supplies addresses. TLS certificates authenticate HTTPS endpoints.
 	DNS net.IP
 	// BackendKey is the key the Karui backend signs forwarded requests with.
 	BackendKey ed25519.PublicKey
@@ -90,9 +87,7 @@ func Prepare() (Settings, error) {
 	return settings, nil
 }
 
-// lockKernel closes the ways to put new code into the running kernel. The
-// image carries every driver it needs, so anything loaded later would come
-// from outside the measurement.
+// lockKernel blocks loading code from outside the measured image after its drivers are loaded.
 func lockKernel() error {
 	for _, sysctl := range []string{
 		"/proc/sys/kernel/modules_disabled",
@@ -164,8 +159,7 @@ func loadModule(path string) error {
 	}
 	defer module.Close()
 	err = unix.FinitModule(int(module.Fd()), "", 0)
-	// ENODEV: the driver's device is absent, as sev-guest is in a dev VM.
-	// Whatever needs the device fails later with its own error.
+	// A dev VM has no sev-guest device, so loading its driver can return ENODEV.
 	if err != nil && !errors.Is(err, unix.EEXIST) && !errors.Is(err, unix.ENODEV) {
 		return fmt.Errorf("load module %s: %w", path, err)
 	}
@@ -201,8 +195,7 @@ func configureNetwork(settings Settings) error {
 	return nil
 }
 
-// waitForLink returns the VM's network card, which shows up a moment after
-// its driver loads.
+// The VM's network device can appear after the driver finishes loading.
 func waitForLink() (netlink.Link, error) {
 	deadline := time.Now().Add(linkWaitTimeout)
 	for {
@@ -222,8 +215,7 @@ func waitForLink() (netlink.Link, error) {
 	}
 }
 
-// pciDevices lists what the VM has as vendor:device/class, to tell which
-// driver the image is missing.
+// PCI IDs help identify the missing driver when no network device appears.
 func pciDevices() []string {
 	paths, _ := filepath.Glob("/sys/bus/pci/devices/*")
 	devices := make([]string, 0, len(paths))

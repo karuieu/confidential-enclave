@@ -33,8 +33,7 @@ func main() {
 	measurements := flag.String("measurements", "", "measurements.json written by build/build.sh")
 	insecureDev := flag.Bool("insecure-dev", false, "accept unsigned dev evidence (local runs only)")
 	flag.Parse()
-	// The attestation library warns through its own logger about things the
-	// verifier already handles, such as fetching a certificate the host left out.
+	// The verifier handles missing certificates, so silence the library's warning about fetching them.
 	logger.Init("", false, false, io.Discard)
 
 	verified, err := run(*url, *measurements, *insecureDev)
@@ -69,8 +68,7 @@ func run(url, measurementsPath string, insecureDev bool) (attest.Verified, error
 	if err != nil {
 		return attest.Verified{}, err
 	}
-	// The evidence could have been relayed from the real enclave. An answer
-	// over the sealed channel shows this address reaches the key's holder.
+	// Attestation evidence can be relayed. A sealed reply proves the endpoint reaches the attested key.
 	if err := enclave.ping(verified.PublicKey); err != nil {
 		return attest.Verified{}, fmt.Errorf("sealed channel: %w", err)
 	}
@@ -152,7 +150,6 @@ func decodeResponse(res *http.Response, into any) error {
 	return nil
 }
 
-// readMeasurements reads the launch measurements of the accepted builds.
 func readMeasurements(path string) ([][]byte, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {

@@ -16,9 +16,9 @@ import (
 
 const (
 	ecbRatesAddress = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml"
-	// Where the card links: the people-readable page of the same rates, not the XML file.
+	// Link cards to the human-readable version of the rates.
 	ecbRatesPage = "https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html"
-	// The ECB publishes once a day around 16:00 CET, so an hour old file is at most an hour late.
+	// The ECB publishes on working days around 16:00 CET. Refresh at most hourly.
 	ecbRatesFor   = time.Hour
 	maxRateAmount = 1e12
 )
@@ -92,7 +92,7 @@ func (cache *ecbRatesCache) get(ctx context.Context, c *Client) (ecbRates, error
 		cache.rates, cache.fetched = rates, time.Now()
 		return rates, nil
 	case cache.rates.day != "":
-		// The card and the text name the day of the rates, so an older file still says what it is.
+		// During an outage, both the card and the text still show the rates' original date.
 		return cache.rates, nil
 	}
 	return ecbRates{}, err
@@ -156,7 +156,6 @@ func currencyName(code string) string {
 	return code
 }
 
-// Every currency in the ECB's daily file, and the euro.
 var currencyNames = map[string]string{
 	"EUR": "Euro", "USD": "US dollar", "JPY": "Japanese yen", "CZK": "Czech koruna", "DKK": "Danish krone",
 	"GBP": "Pound sterling", "HUF": "Hungarian forint", "PLN": "Polish złoty", "RON": "Romanian leu",

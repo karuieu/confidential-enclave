@@ -5,8 +5,7 @@ import (
 	"time"
 )
 
-// A map whose entries expire. Expired entries go on the next put, and past maxEntries the whole map starts over,
-// so keys that come from users can't grow it without bound.
+// ttlCache drops expired entries on writes and resets at capacity to bound memory used by caller-supplied keys.
 type ttlCache[V any] struct {
 	maxEntries int
 	mu         sync.Mutex

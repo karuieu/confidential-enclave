@@ -1,7 +1,4 @@
-// Package web answers what the answering model asks of the web: a search, the
-// text of a page with its card, and the card's image. They carry words from the
-// user's conversation, so they run here, where neither the Karui backend nor the host can read them,
-// and nothing here logs them.
+// Package web runs searches and page fetches inside the enclave without logging queries or URLs.
 package web
 
 import (
@@ -71,16 +68,14 @@ func New(allowAddr func(netip.AddrPort) bool) *Client {
 	}
 }
 
-// SetSearchKey takes the search provider's key. It is not in the image, which
-// is public: the backend hands it over with the apps' secrets.
+// SetSearchKey installs the runtime key that the backend provisions alongside OAuth credentials.
 func (c *Client) SetSearchKey(key string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.searchKey = key
 }
 
-// Search asks the provider and keeps nothing. Its errors never carry the
-// query or the provider's answer, which may repeat it.
+// Search omits the query and provider response from errors because either can expose private text.
 func (c *Client) Search(ctx context.Context, request SearchRequest) (SearchResponse, error) {
 	query := strings.TrimSpace(request.Query)
 	if query == "" {

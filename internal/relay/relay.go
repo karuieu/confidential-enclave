@@ -1,6 +1,4 @@
-// Package relay sends a connector's request to its server from inside the
-// enclave. The request carries the user's token and words from their
-// conversation, so nothing here logs it.
+// Package relay sends connector requests from the enclave without logging tokens or conversation data.
 package relay
 
 import (
@@ -42,8 +40,7 @@ var (
 	ErrTooLarge       = errors.New("The server's answer was too large.")
 )
 
-// Request and Response have the shape the browser's connector frame uses, so
-// the app treats every route alike.
+// Request and Response use the browser connector frame's wire format.
 type Request struct {
 	URL     string            `json:"url"`
 	Method  string            `json:"method,omitempty"`
@@ -80,8 +77,7 @@ var nonPublicPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("240.0.0.0/4"),
 }
 
-// IsPublicHTTPS keeps the enclave from becoming a way into its host's
-// network: loopback, private ranges, link-local and other ports are refused.
+// IsPublicHTTPS restricts connector requests to public addresses on port 443.
 func IsPublicHTTPS(ap netip.AddrPort) bool {
 	return ap.Port() == httpsPort && isPublic(ap.Addr())
 }
@@ -122,8 +118,7 @@ func newClient(transport http.RoundTripper) *http.Client {
 	}
 }
 
-// Transport checks the address at dial time, after DNS, for every connection,
-// so a name that resolves to an internal address is refused too.
+// Transport checks the address used for each connection after DNS resolution.
 func Transport(timeout time.Duration, allowAddr func(netip.AddrPort) bool) *http.Transport {
 	dialer := &net.Dialer{
 		Timeout: timeout,
@@ -169,7 +164,6 @@ func (r *Relay) Forward(ctx context.Context, request Request) (Response, error) 
 	}, nil
 }
 
-// requestID is the JSON-RPC id of a call; other bodies have none.
 func requestID(body string) json.RawMessage {
 	var call struct {
 		ID json.RawMessage `json:"id"`
@@ -198,8 +192,7 @@ func readReply(res *http.Response, id json.RawMessage) ([]byte, error) {
 	return body, nil
 }
 
-// readUntilAnswer stops at the event that answers the call: an MCP server may
-// keep the stream open after it, and waiting for the end would lose the answer.
+// An MCP server may leave its event stream open after sending the matching reply.
 func readUntilAnswer(stream io.Reader, id json.RawMessage) ([]byte, error) {
 	reader := bufio.NewReader(stream)
 	var body, data []byte
@@ -281,8 +274,7 @@ func targetURL(raw string) (string, error) {
 	return u.String(), nil
 }
 
-// The client's own errors carry the address, which must not leave the enclave
-// in an error message.
+// Omit the target address from errors because it can contain private request data.
 func sendError(err error) error {
 	var urlErr *url.Error
 	switch {

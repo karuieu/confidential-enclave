@@ -51,8 +51,7 @@ type forecastStep struct {
 	hours         int
 }
 
-// Places come from OpenStreetMap's Nominatim, forecasts from MET Norway. Both only ever see the enclave, and the
-// coordinates are rounded to about a kilometre, so they learn a town, never a user.
+// Nominatim gets the place name. MET Norway gets coordinates rounded to about a kilometre.
 type weatherSources struct {
 	nominatim, met string
 	lookups        *rate.Limiter
@@ -143,9 +142,8 @@ func celsius(t float64) string {
 
 const forecastDayCount = 4
 
-// MET gives no time zone, and the card only needs the day each forecast hour falls on, so the zone is the place's
-// longitude in whole hours. It can be an hour off (summer time, zones drawn by countries), which moves an hour of
-// the night to the next day and barely changes a day's high, low or midday weather.
+// Approximate local days from longitude because MET gives no time zone.
+// Civil time zones and daylight saving can shift which day gets hours near midnight.
 func approximateZone(lon float64) *time.Location {
 	hours := int(math.Round(lon / 15))
 	return time.FixedZone(fmt.Sprintf("UTC%+d", hours), hours*3600)

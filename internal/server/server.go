@@ -24,9 +24,8 @@ import (
 	"karui/enclave/internal/web"
 )
 
-// Every report is a request to the secure processor, which the host answers
-// slowly on purpose. The limits keep a flood from queueing up behind it, and
-// the backend has its own so that strangers cannot use up what users need.
+// Attestation uses the secure processor, so limit requests before they queue.
+// Reserve a separate quota for the backend.
 const (
 	attestationsPerSecond        = 5
 	attestationBurst             = 10
@@ -50,32 +49,22 @@ var errBusy = errors.New("Karui's enclave is busy. Try again in a moment.")
 const (
 	// MethodPing lets a caller prove that the enclave holds the attested key.
 	MethodPing = "ping"
-	// MethodSession opens the session every call below has to name; the
-	// value is its ID.
+	// MethodSession returns a session ID for account calls.
 	MethodSession = "session"
-	// MethodRelay sends a connector's request to its server; the params are
-	// a relay.Request and the value a relay.Response.
+	// MethodRelay accepts a relay.Request and returns a relay.Response.
 	MethodRelay = "relay"
-	// MethodToken trades a sign-in code or a refresh token for an app's
-	// tokens; the params are an apps.TokenRequest and the value a
-	// relay.Response.
+	// MethodToken exchanges an apps.TokenRequest for tokens in a relay.Response.
 	MethodToken = "token"
-	// MethodSearch runs a web search; the params are a web.SearchRequest and
-	// the value a web.SearchResponse.
+	// MethodSearch accepts a web.SearchRequest and returns a web.SearchResponse.
 	MethodSearch = "search"
-	// MethodFetch reads a web page; the params are a web.FetchRequest and the
-	// value a web.FetchResponse.
+	// MethodFetch accepts a web.FetchRequest and returns a web.FetchResponse.
 	MethodFetch = "fetch"
-	// MethodImage reads the image of a page's card; the params are a
-	// web.FetchRequest and the value a web.ImageResponse.
+	// MethodImage reads a card image from a web.FetchRequest and returns a web.ImageResponse.
 	MethodImage = "image"
-	// MethodApps hands the enclave the secrets of Karui's registered apps and
-	// the search provider's key; the params are an apps.Config. Only the
-	// backend may call it.
+	// MethodApps provisions credentials from an apps.Config. Only the backend may call it.
 	MethodApps = "apps"
 )
 
-// requiredGrant is what the backend has to have allowed for each account call.
 var requiredGrant = map[string]backendauth.Grant{
 	MethodRelay:  backendauth.GrantConnectors,
 	MethodToken:  backendauth.GrantConnectors,
@@ -87,8 +76,7 @@ var requiredGrant = map[string]backendauth.Grant{
 // Call is the plaintext of a sealed request.
 type Call struct {
 	Method string `json:"method"`
-	// Session is the ID a session call returned. Only ping and session
-	// are answered without one.
+	// Session is the ID required by relay, token, search, fetch, and image calls.
 	Session string          `json:"session,omitempty"`
 	Params  json.RawMessage `json:"params,omitempty"`
 }
@@ -99,8 +87,7 @@ type Result struct {
 	Error string `json:"error,omitempty"`
 }
 
-// New serves the enclave. backendKey is the Karui backend's signing key: calls
-// for an account are answered only when the backend vouches for the account.
+// New uses the backend's public key to verify signatures on forwarded calls.
 func New(attester attest.Attester, key *ecdh.PrivateKey, backendKey ed25519.PublicKey) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /attestation", attestationHandler(attester, key.PublicKey().Bytes(), backendKey))
@@ -143,8 +130,7 @@ func attestationHandler(attester attest.Attester, publicKey []byte, backendKey e
 	}
 }
 
-// The backend signs the nonce it asks about, so a signature taken from another
-// request does not move a stranger to the backend's limit.
+// Verify the signature against the nonce before using the backend's quota.
 func signedByBackend(backendKey ed25519.PublicKey, r *http.Request) bool {
 	signer, err := backendauth.Identify(backendKey, r.Header, time.Now())
 	return err == nil && signer.Backend && backendauth.BodyMatches(r.Header, []byte(r.URL.Query().Get("nonce")))
@@ -181,8 +167,7 @@ func channelHandler(key *ecdh.PrivateKey, backendKey ed25519.PublicKey, calls ca
 			http.Error(w, "sealed request does not open", http.StatusBadRequest)
 			return
 		}
-		// From here on the answer is sealed too: an error tells the caller
-		// about its own request, and nobody else should learn it.
+		// Seal errors from the decrypted call because they may reveal its contents.
 		result := calls.handle(r.Context(), caller{Caller: signer, request: request.Encapsulation}, plaintext)
 		answer, err := json.Marshal(result)
 		if err != nil {
@@ -203,7 +188,6 @@ func channelHandler(key *ecdh.PrivateKey, backendKey ed25519.PublicKey, calls ca
 	}
 }
 
-// calls is what the sealed calls work with.
 type calls struct {
 	sessions *sessions.Store
 	relay    *relay.Relay
@@ -212,7 +196,6 @@ type calls struct {
 	outgoing chan struct{}
 }
 
-// caller is who sent a sealed request and which request it is.
 type caller struct {
 	// Caller is empty when the backend did not sign the request.
 	backendauth.Caller
@@ -220,11 +203,6 @@ type caller struct {
 	request []byte
 }
 
-// handle answers a call. Without the backend's signature only ping is
-// answered, so that anyone can check the enclave and nobody else can send
-// requests through it. Every other call but session runs once: the backend
-// and the link to it can send a sealed request again. Any request signed for
-// an account may open a session; the others need the grant of their kind.
 func (c calls) handle(ctx context.Context, from caller, plaintext []byte) Result {
 	var call Call
 	if err := json.Unmarshal(plaintext, &call); err != nil {
@@ -233,8 +211,7 @@ func (c calls) handle(ctx context.Context, from caller, plaintext []byte) Result
 	if call.Method == MethodPing {
 		return Result{Value: "pong"}
 	}
-	// The secrets are the backend's to hand over and nobody else's. Handing
-	// them over twice changes nothing, so this call needs no session.
+	// Provisioning uses the backend's own signature and runs outside account sessions.
 	if call.Method == MethodApps {
 		if !from.Backend {
 			return Result{Error: "only the backend sets the apps"}
@@ -289,7 +266,6 @@ func (c calls) takeOutgoingSlot(ctx context.Context) (release func(), err error)
 	}
 }
 
-// run decodes a call's params and turns what it returns into the result.
 func run[Params, Value any](raw json.RawMessage, call func(Params) (Value, error)) Result {
 	var params Params
 	if err := json.Unmarshal(raw, &params); err != nil {

@@ -26,8 +26,7 @@ const (
 	fetchMaxRedirects = 5
 )
 
-// The model reads these as the reason a page could not be opened. The client's
-// own errors carry the address, so none of them is passed on.
+// Return these errors to the model because the HTTP client's errors contain the target URL.
 var (
 	ErrFetchBlocked     = errors.New("this address can't be opened")
 	ErrFetchFailed      = errors.New("the page didn't respond")
@@ -66,7 +65,7 @@ func checkFetchURL(address *url.URL) error {
 	return nil
 }
 
-// Fetch returns the readable text of the page the answering model asked for and, when it has one, its card.
+// Fetch returns readable text and an optional card for the requested page.
 func (c *Client) Fetch(ctx context.Context, request FetchRequest) (FetchResponse, error) {
 	address, err := parseFetchURL(request.URL)
 	if err != nil {
@@ -119,7 +118,6 @@ func (c *Client) fetchPage(ctx context.Context, address *url.URL) (FetchResponse
 	}, nil
 }
 
-// get makes one request through the page client and answers with 200 or an error that leaves the address out.
 func (c *Client) get(ctx context.Context, address, accept string) (*http.Response, error) {
 	out, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
@@ -157,7 +155,6 @@ func readablePage(contentType string, body []byte) (title, text string, preview 
 	}
 }
 
-// Elements whose text is not page content.
 var hiddenElements = map[atom.Atom]bool{
 	atom.Script: true, atom.Style: true, atom.Noscript: true, atom.Svg: true,
 	atom.Template: true, atom.Iframe: true, atom.Nav: true, atom.Footer: true,
@@ -188,8 +185,7 @@ func headingLevel(a atom.Atom) int {
 	return 0
 }
 
-// Turns HTML into plain text (headings as "#", list items as "-", whitespace collapsed outside <pre>) and reads the
-// page's OpenGraph tags.
+// Preserve headings, list markers, and preformatted text for the model. Read Open Graph tags for the card.
 func extractPage(page []byte) (title, text string, preview openGraph) {
 	z := html.NewTokenizer(bytes.NewReader(page))
 	var out pageText

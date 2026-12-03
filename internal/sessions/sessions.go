@@ -1,13 +1,5 @@
-// Package sessions keeps a sealed request from being answered twice.
-//
-// The backend and the link to it carry sealed requests they cannot read, but
-// either could send one again, and a repeated connector call sends the email a
-// second time. A caller therefore opens a session first and names it in every
-// request; the enclave answers each request of a session once and none after
-// the session is gone.
-//
-// Nothing here trusts a clock the host sets: a session ends by elapsed time,
-// and an ended session's ID is never accepted again.
+// Package sessions rejects replayed operations within an account's session.
+// Expiration uses monotonic elapsed time. Expired session IDs stay invalid.
 package sessions
 
 import (
@@ -22,7 +14,7 @@ const (
 	lifetime = time.Hour
 	// A browser tab holds one session, so this covers an account's devices.
 	maxPerAccount = 8
-	// Bounds what one session makes the enclave remember.
+	// Cap the replay history each session holds in memory.
 	maxRequests = 4096
 
 	idSize = 16
@@ -37,8 +29,7 @@ var (
 type session struct {
 	account string
 	opened  time.Time
-	// answered holds the one-time public key of every request, which no two
-	// requests share and nobody can change without breaking the request.
+	// A replay retains its HPKE encapsulation, which is bound to the ciphertext.
 	answered map[string]struct{}
 }
 
@@ -69,8 +60,8 @@ func (s *Store) Open(account string) (string, error) {
 	return id, nil
 }
 
-// Use records a request of the session. encapsulation is the request's
-// one-time public key (channel.Request).
+// Use records the request's HPKE encapsulation before execution.
+// An operation that fails after this point still consumes its encapsulation.
 func (s *Store) Use(account, id string, encapsulation []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -90,8 +81,6 @@ func (s *Store) Use(account, id string, encapsulation []byte) error {
 	return nil
 }
 
-// makeRoom drops every ended session and, when the account is at its limit,
-// the account's oldest.
 func (s *Store) makeRoom(account string, now time.Time) {
 	held, oldest := 0, ""
 	for id, candidate := range s.sessions {

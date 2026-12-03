@@ -51,8 +51,7 @@ func main() {
 	// In the VM image this program is the init process and nothing passes it flags.
 	err := runAsInit()
 	slog.Error("enclave stopped", "error", err)
-	// When init exits the kernel panics and its trace scrolls the error off
-	// the console, so the error stays up for a while first.
+	// Leave the error visible before the kernel panic trace scrolls it off the console.
 	time.Sleep(errorDisplayTime)
 	os.Exit(1)
 }

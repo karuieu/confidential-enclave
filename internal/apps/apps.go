@@ -1,10 +1,5 @@
-// Package apps signs users in to the apps that only accept an OAuth app
-// Karui registered with them. Such an app has a client secret, and the
-// exchange that uses it returns the user's tokens, so the exchange happens
-// here: outside the enclave only the user's browser sees the tokens.
-//
-// The secrets are not in the image, which is public. The Karui backend hands
-// them over after it has verified the enclave, and again after a restart.
+// Package apps exchanges OAuth tokens inside the enclave so the backend never sees them.
+// The backend provisions client secrets after attestation on each boot.
 package apps
 
 import (
@@ -17,8 +12,7 @@ import (
 	"karui/enclave/internal/relay"
 )
 
-// The token address is fixed here and never taken from a request, because
-// the client secret goes with every exchange.
+// Fixed endpoints keep callers from sending a client secret to an arbitrary host.
 var tokenURLs = map[string]string{
 	"github":    "https://github.com/login/oauth/access_token",
 	"google":    "https://oauth2.googleapis.com/token",
@@ -40,17 +34,16 @@ type App struct {
 	ClientSecret string `json:"client_secret"`
 }
 
-// Config is what the backend hands over.
+// Config carries credentials provisioned by the backend.
 type Config struct {
 	// RedirectURI is where every app sends the user back after a sign-in.
 	RedirectURI string         `json:"redirect_uri"`
 	Apps        map[string]App `json:"apps"`
-	// SearchKey is the web search provider's key, a secret like the apps'.
+	// SearchKey can be omitted to leave web search unconfigured.
 	SearchKey string `json:"search_key,omitempty"`
 }
 
-// TokenRequest has the shape the backend's own exchange took, so the app
-// sends the same either way.
+// TokenRequest shares the wire format of the backend's OAuth exchange.
 type TokenRequest struct {
 	App          string `json:"app"`
 	GrantType    string `json:"grant_type"`
@@ -70,13 +63,11 @@ type Store struct {
 	config Config
 }
 
-// NewStore sends exchanges the way the relay sends connector requests: only
-// to public https addresses, without following redirects.
+// NewStore expects a sender that only uses public HTTPS endpoints and refuses redirects.
 func NewStore(sender sender) *Store {
 	return &Store{sender: sender}
 }
 
-// Set replaces the apps the enclave can sign users in to.
 func (s *Store) Set(config Config) error {
 	if config.RedirectURI == "" {
 		return ErrInvalidRequest
@@ -92,8 +83,7 @@ func (s *Store) Set(config Config) error {
 	return nil
 }
 
-// Exchange trades a sign-in code or a refresh token for tokens. It keeps and
-// logs nothing: the reply goes back to the browser as the app answered.
+// Exchange returns the provider's response without storing or logging the tokens.
 func (s *Store) Exchange(ctx context.Context, request TokenRequest) (relay.Response, error) {
 	s.mu.RLock()
 	app, ok := s.config.Apps[request.App]

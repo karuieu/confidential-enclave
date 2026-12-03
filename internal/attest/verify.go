@@ -10,12 +10,9 @@ import (
 	"github.com/google/go-sev-guest/verify"
 )
 
-// Policy is what a verifier expects of the enclave.
 type Policy struct {
 	Nonce []byte
-	// Measurements are the launch measurements of the accepted builds. More
-	// than one is normal: the provider's firmware is part of the measurement,
-	// so a firmware update gives the same build a new value.
+	// Measurements may contain several values for one build because host firmware is measured too.
 	Measurements [][]byte
 	// AllowDev accepts unsigned dev evidence. Never set it for real traffic.
 	AllowDev bool

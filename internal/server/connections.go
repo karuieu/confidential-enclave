@@ -6,9 +6,7 @@ import (
 	"sync"
 )
 
-// The port is open to the internet, and every connection costs memory. One
-// address cannot take every place, and the backend, which is one address too,
-// keeps below its limit (backend/internal/enclave/client.go).
+// Connections consume enclave memory. The backend shares one address and stays below its per-address limit.
 const (
 	maxConnections        = 1024
 	maxConnectionsPerAddr = 256

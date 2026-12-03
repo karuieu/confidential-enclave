@@ -23,12 +23,10 @@ import (
 	"github.com/google/go-sev-guest/verify/trust"
 )
 
-// The app verifies evidence in the browser with its own code (karui-webclient,
-// lib/enclave/karuiAttestation.ts). testdata/vectors.json holds evidence a
-// fake chip signed, good and broken in every way either verifier guards
-// against, with the verdict each case must get. This test holds the Go
-// verifier to the file and the app's test holds the browser one to it, so the
-// two cannot come to disagree.
+// testdata/vectors.json contains synthetic reports and expected verdicts shared with the browser verifier.
+// The browser test is webclient-tests/lib/enclave/karuiAttestation.test.ts.
+//
+// Regenerate the vectors after changing the test cases:
 //
 //	go test ./internal/attest -run Vectors -update-vectors
 var updateVectors = flag.Bool("update-vectors", false, "write testdata/vectors.json anew")
@@ -72,8 +70,7 @@ type vectorCase struct {
 	CRL []byte `json:"crl"`
 }
 
-// authority is a fake AMD: the keys that sign chip certificates and
-// revocation lists.
+// authority holds test keys for signing chip certificates and revocation lists.
 type authority struct {
 	signer *sevtest.AmdSigner
 }
@@ -133,8 +130,7 @@ func (a authority) revocationList(t *testing.T, revoked ...*x509.Certificate) []
 	return der
 }
 
-// evidence is what an enclave on this authority's chip hands out. alter
-// changes the report before the chip signs it.
+// alter changes the synthetic report before the test chip signs it.
 func (a authority) evidence(t *testing.T, alter func(report []byte)) Evidence {
 	t.Helper()
 	data := reportData(testNonce, testPublicKey)

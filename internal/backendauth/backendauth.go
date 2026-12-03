@@ -1,9 +1,5 @@
-// Package backendauth lets the enclave tell requests the Karui backend
-// forwarded for a signed-in account from requests sent by anyone else.
-//
-// The backend is trusted here only to say who is asking and what it allowed.
-// It never sees what is asked: that part is sealed to the enclave by the
-// user's browser.
+// Package backendauth verifies the backend's claims about the caller and its grant.
+// The backend signs the metadata and ciphertext without seeing the contents that the browser sealed.
 package backendauth
 
 import (
@@ -26,22 +22,17 @@ const (
 	// HeaderBody carries the SHA-256 of the body, so the signature can be
 	// checked before the body is read.
 	HeaderBody = "X-Karui-Body-Sha256"
-	// HeaderCallFailed tells the backend that a search did not run, so it
-	// gives the allowance back. It is the only thing a reply says in the clear.
+	// HeaderCallFailed lets the backend refund a failed search without opening the sealed reply.
 	HeaderCallFailed = "X-Karui-Call-Failed"
 
-	// ownDomain keeps a request the backend makes for itself apart from one
-	// it forwards, so no account can pass for the backend.
+	// ownDomain keeps account signatures from authorizing backend-only requests.
 	ownDomain = "karui-enclave-backend-own-v1"
 
-	// A captured request stops working after this long. The link from the
-	// backend to the enclave is not encrypted, so it can be captured.
+	// Signatures expire to limit replay on the backend's unencrypted transport.
 	maxAge = 5 * time.Minute
 )
 
-// Grant is what the backend allowed a request to do. The sealed call inside
-// is hidden from the backend, so the enclave holds the call to its grant: an
-// account on the free plan cannot pass a connector call off as a search.
+// Grant authorizes a category of calls. The enclave checks it against the decrypted method.
 type Grant string
 
 const (
@@ -68,8 +59,7 @@ type Caller struct {
 	Backend bool
 }
 
-// Sign returns the headers the backend adds to a request it forwards for an
-// account.
+// Sign authenticates an account request and its grant.
 func Sign(key ed25519.PrivateKey, account string, grant Grant, body []byte, now time.Time) http.Header {
 	timestamp, hash := strconv.FormatInt(now.Unix(), 10), bodyHash(body)
 	header := signed(key, message(grantDomains[grant], account, timestamp, hash), timestamp, hash)
@@ -92,11 +82,8 @@ func signed(key ed25519.PrivateKey, message []byte, timestamp, hash string) http
 	return header
 }
 
-// Identify returns who the backend vouches for, from the headers alone, so a
-// stranger's body is never read at full size. The caller still has to check
-// the body with BodyMatches. It returns ErrUnsigned when the request claims no
-// signature at all, and another error when it claims one that does not hold. A
-// request without an account is the backend's own.
+// Identify verifies the headers and returns ErrUnsigned if the signature is absent.
+// Call BodyMatches before using the body.
 func Identify(key ed25519.PublicKey, header http.Header, now time.Time) (Caller, error) {
 	encoded := header.Get(HeaderSignature)
 	if encoded == "" {
@@ -128,8 +115,6 @@ func BodyMatches(header http.Header, body []byte) bool {
 	return header.Get(HeaderBody) == bodyHash(body)
 }
 
-// claim reads who the headers say is asking and the message that has to be
-// signed for it to be true.
 func claim(header http.Header) (Caller, []byte, error) {
 	account, timestamp, hash := header.Get(HeaderAccount), header.Get(HeaderTime), header.Get(HeaderBody)
 	if account == "" {
@@ -148,8 +133,7 @@ func bodyHash(body []byte) string {
 	return hex.EncodeToString(hash[:])
 }
 
-// message is what the signature covers. The headers are attacker-controlled
-// here, but a newline cannot travel in one, so the fields stay apart.
+// Quoting the account ID preserves the boundaries of the newline-delimited fields.
 func message(domain, account, timestamp, hash string) []byte {
 	return []byte(domain + "\n" + strconv.Quote(account) + "\n" + timestamp + "\n" + hash)
 }

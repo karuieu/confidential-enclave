@@ -1,10 +1,5 @@
-// Package channel encrypts requests to the enclave's attested key and the
-// replies to them, so that nothing between the caller and the enclave's
-// memory can read either. It is HPKE (RFC 9180) in base mode with
-// DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM.
-//
-// The channel does not stop a sealed request from being sent again; the
-// enclave's sessions do (internal/sessions).
+// Package channel seals requests with RFC 9180 HPKE in base mode using X25519, HKDF-SHA256, and AES-256-GCM.
+// Replies use an exported key, and internal/sessions enforces replay protection for session-bound calls.
 package channel
 
 import (
@@ -38,14 +33,13 @@ type Reply struct {
 	Ciphertext []byte `json:"ciphertext"`
 }
 
-// ReplyKey encrypts or decrypts the one reply to a request. Both sides derive
-// it from the request's key exchange, and it is bound to that request.
+// ReplyKey is derived from the request's HPKE context and bound to its encapsulation.
 type ReplyKey struct {
 	aead          cipher.AEAD
 	encapsulation []byte
 }
 
-// Seal encrypts a request to the enclave. It runs in the caller.
+// Seal encrypts a request to the enclave's attested key.
 func Seal(enclaveKey *ecdh.PublicKey, plaintext []byte) (Request, *ReplyKey, error) {
 	recipient, err := hpke.NewDHKEMPublicKey(enclaveKey)
 	if err != nil {
@@ -66,7 +60,6 @@ func Seal(enclaveKey *ecdh.PublicKey, plaintext []byte) (Request, *ReplyKey, err
 	return Request{Encapsulation: encapsulation, Ciphertext: ciphertext}, replyKey, nil
 }
 
-// Open decrypts a request. It runs in the enclave.
 func Open(enclaveKey *ecdh.PrivateKey, request Request) ([]byte, *ReplyKey, error) {
 	key, err := hpke.NewDHKEMPrivateKey(enclaveKey)
 	if err != nil {
@@ -107,8 +100,7 @@ func newReplyKey(exchange exporter, encapsulation []byte) (*ReplyKey, error) {
 	return &ReplyKey{aead: aead, encapsulation: encapsulation}, nil
 }
 
-// Seal encrypts the reply. The key is used for this one reply only, so a
-// random nonce cannot repeat.
+// Seal uses a fresh random nonce because replaying a request can reuse the reply key.
 func (k *ReplyKey) Seal(plaintext []byte) (Reply, error) {
 	nonce := make([]byte, k.aead.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {

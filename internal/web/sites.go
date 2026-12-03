@@ -11,8 +11,8 @@ import (
 
 const wikipediaMaxPhotos = 4
 
-// A site whose own API gives a better answer than its page. Karui's page-cards skill tells the model about them, and
-// webclient-tests/lib/skills/pageCardsSkill.test.ts holds it to these addresses.
+// The page-cards skill advertises these API endpoints to the model.
+// webclient-tests/lib/skills/pageCardsSkill.test.ts checks that the two lists agree.
 type siteHandler struct {
 	matches func(u *url.URL) bool
 	// Answers in place of the plain page fetch; every error is a fetch sentinel, as for a page.
@@ -58,8 +58,7 @@ func wikipediaTitle(u *url.URL) string {
 	return title
 }
 
-// The article as a page, with its card from the wiki's REST API (https://en.wikipedia.org/api/rest_v1/), which is
-// cleaner than the article's preview tags. Either half answers when the other fails.
+// The Wikipedia REST API supplies card metadata. Return whichever source succeeds.
 func readWikipedia(ctx context.Context, c *Client, u *url.URL) (FetchResponse, error) {
 	photos := make(chan []CardPhoto, 1)
 	go func() { photos <- wikipediaPhotos(ctx, c, u) }()
@@ -82,8 +81,7 @@ func readWikipedia(ctx context.Context, c *Client, u *url.URL) (FetchResponse, e
 	return page, nil
 }
 
-// The card has the one-line description (from Wikidata) and not the summary, which the answer gives anyway; the
-// summary comes back for the model when the page itself can't be read. The title stays escaped as in the address.
+// Use the Wikidata description for the card. The API summary can substitute for unreadable article text.
 func wikipediaCard(ctx context.Context, c *Client, u *url.URL) (PageCard, string, error) {
 	var summary struct {
 		Title       string `json:"title"`

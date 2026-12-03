@@ -14,11 +14,8 @@ import (
 	"github.com/google/go-sev-guest/verify"
 )
 
-// minimumFirmware is the oldest processor firmware accepted, by generation.
-// Older firmware has known ways for the host to read or alter guest memory.
-// SNP and microcode levels are the ones AMD-SB-3034 and AMD-SB-3027 ask for;
-// AMD names no bootloader level, so that one is what VPSBG's hosts report.
-// A generation without an entry is refused until its levels are known.
+// minimumFirmware uses SNP and microcode levels from AMD-SB-3034 and AMD-SB-3027.
+// AMD specifies no bootloader minimum in those bulletins, so the bootloader level comes from VPSBG hosts.
 var minimumFirmware = map[string]kds.TCBParts{
 	"Milan": {BlSpl: 4, SnpSpl: 0x1D, UcodeSpl: 0xDE},
 }
@@ -36,16 +33,13 @@ func verifySNP(document []byte, policy Policy) (Verified, error) {
 	if policy.SNP != nil {
 		*options = *policy.SNP
 	} else {
-		// Refuses a chip key or signing key that AMD has revoked.
 		options.CheckRevocations = true
 	}
 	if chain := attestation.GetCertificateChain(); len(chain.GetVcekCert()) == 0 && len(doc.ChipCert) > 0 {
 		chain.VcekCert = doc.ChipCert
-		// The roots are the verifier's own, so nothing is left to fetch.
+		// The supplied VCEK and pinned roots suffice for certificate verification.
 		options.DisableCertFetching = true
 	}
-	// Checks the report signature and its chain up to the AMD root; a chip
-	// certificate the evidence does not carry is fetched from AMD.
 	if err := verify.SnpAttestation(attestation, options); err != nil {
 		return Verified{}, fmt.Errorf("verify report signature: %w", err)
 	}
@@ -59,8 +53,7 @@ func verifySNP(document []byte, policy Policy) (Verified, error) {
 		ReportData:       expected[:],
 		MinimumTCB:       firmware,
 		MinimumLaunchTCB: firmware,
-		// Everything left false is refused, most of all Debug: the host can
-		// read the memory of a debug guest.
+		// Debug guests let the host read guest memory.
 		GuestPolicy:               abi.SnpPolicy{SMT: true},
 		PermitProvisionalFirmware: true,
 	})
@@ -103,9 +96,7 @@ func (p Policy) minimumFirmware(attestation *spb.Attestation) (kds.TCBParts, err
 	return minimum, nil
 }
 
-// generationOf names the processor generation. Reports from before firmware
-// 1.55 do not carry it; then it is the one the chip certificate, checked by
-// now, was issued for.
+// For reports before firmware 1.55, generationOf uses the verified chip certificate.
 func generationOf(attestation *spb.Attestation) (string, error) {
 	if fms := attestation.GetReport().GetCpuid1EaxFms(); fms != 0 {
 		return kds.ProductLineFromFms(fms), nil

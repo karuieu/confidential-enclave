@@ -16,19 +16,17 @@ const (
 	imageMaxBytes           = 1 << 20
 )
 
-// PageCard is what the app shows under the answer. The model reads the same values in the page text, so the two
-// cannot disagree.
+// PageCard gives the app structured metadata for display below the answer.
 type PageCard struct {
 	Title       string `json:"title"`
 	Description string `json:"description,omitempty"`
-	// The browser loads it through Image: the app's CSP allows no image host, and a direct load would show the user's
-	// address and the page to the image host.
+	// Load through Image to satisfy the app's CSP and hide the user's address from the image host.
 	Image string `json:"image,omitempty"`
-	// An encyclopedia article's pictures, loaded through Image like the one above.
+	// Article images also load through Image.
 	Photos   []CardPhoto   `json:"photos,omitempty"`
 	Weather  *WeatherCard  `json:"weather,omitempty"`
 	Exchange *ExchangeCard `json:"exchange,omitempty"`
-	// Who the data comes from, when the page's own domain doesn't say it.
+	// Data provider when the page's domain does not identify it.
 	Source string `json:"source,omitempty"`
 	// When the data holds: a day (2026-11-16) or a moment (2026-11-16T23:20:38Z).
 	AsOf string `json:"as_of,omitempty"`
@@ -39,8 +37,7 @@ type CardPhoto struct {
 	Image   string `json:"image"`
 }
 
-// WeatherCard has temperatures in whole degrees Celsius. Icon is one of the app's weather icons: clear, clear-night,
-// partly-cloudy, cloudy, fog, rain, showers, sleet, snow, thunder.
+// WeatherCard uses whole degrees Celsius and the app's weather icon names.
 type WeatherCard struct {
 	Icon        string       `json:"icon"`
 	Temperature int          `json:"temperature"`
@@ -138,8 +135,7 @@ func cardImage(raw string, page *url.URL) string {
 
 var cardImageTypes = map[string]bool{"image/jpeg": true, "image/png": true, "image/webp": true}
 
-// Image fetches a card's image with the same address checks as a page. The type is read from the bytes, not the
-// header, and SVG is never allowed, since it can carry script.
+// Image checks the bytes for a supported raster format. SVG can carry script.
 func (c *Client) Image(ctx context.Context, request FetchRequest) (ImageResponse, error) {
 	address, err := parseFetchURL(request.URL)
 	if err != nil {

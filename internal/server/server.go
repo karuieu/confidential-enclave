@@ -65,12 +65,29 @@ const (
 	MethodApps = "apps"
 )
 
-var requiredGrant = map[string]backendauth.Grant{
-	MethodRelay:  backendauth.GrantConnectors,
-	MethodToken:  backendauth.GrantConnectors,
-	MethodSearch: backendauth.GrantSearch,
-	MethodFetch:  backendauth.GrantFetch,
-	MethodImage:  backendauth.GrantFetch,
+// accountMethods holds every call an account makes, with the grant the backend
+// must give it. A method missing here is unknown.
+var accountMethods = map[string]accountMethod{
+	MethodRelay: {backendauth.GrantConnectors, handler(func(ctx context.Context, c calls, request relay.Request) (relay.Response, error) {
+		return c.relay.Forward(ctx, request)
+	})},
+	MethodToken: {backendauth.GrantConnectors, handler(func(ctx context.Context, c calls, request apps.TokenRequest) (relay.Response, error) {
+		return c.apps.Exchange(ctx, request)
+	})},
+	MethodSearch: {backendauth.GrantSearch, handler(func(ctx context.Context, c calls, request web.SearchRequest) (web.SearchResponse, error) {
+		return c.web.Search(ctx, request)
+	})},
+	MethodFetch: {backendauth.GrantFetch, handler(func(ctx context.Context, c calls, request web.FetchRequest) (web.FetchResponse, error) {
+		return c.web.Fetch(ctx, request)
+	})},
+	MethodImage: {backendauth.GrantFetch, handler(func(ctx context.Context, c calls, request web.FetchRequest) (web.ImageResponse, error) {
+		return c.web.Image(ctx, request)
+	})},
+}
+
+type accountMethod struct {
+	grant backendauth.Grant
+	run   func(ctx context.Context, c calls, params json.RawMessage) Result
 }
 
 // Call is the plaintext of a sealed request.
@@ -224,11 +241,11 @@ func (c calls) handle(ctx context.Context, from caller, plaintext []byte) Result
 	if call.Method == MethodSession {
 		return openSession(c.sessions, from.Account)
 	}
-	grant, known := requiredGrant[call.Method]
+	method, known := accountMethods[call.Method]
 	if !known {
 		return Result{Error: "unknown method"}
 	}
-	if grant != from.Grant {
+	if method.grant != from.Grant {
 		return Result{Error: "the backend did not allow this call"}
 	}
 	if err := c.sessions.Use(from.Account, call.Session, from.request); err != nil {
@@ -239,18 +256,7 @@ func (c calls) handle(ctx context.Context, from caller, plaintext []byte) Result
 		return Result{Error: err.Error()}
 	}
 	defer release()
-	switch call.Method {
-	case MethodRelay:
-		return run(call.Params, func(request relay.Request) (relay.Response, error) { return c.relay.Forward(ctx, request) })
-	case MethodToken:
-		return run(call.Params, func(request apps.TokenRequest) (relay.Response, error) { return c.apps.Exchange(ctx, request) })
-	case MethodSearch:
-		return run(call.Params, func(request web.SearchRequest) (web.SearchResponse, error) { return c.web.Search(ctx, request) })
-	case MethodFetch:
-		return run(call.Params, func(request web.FetchRequest) (web.FetchResponse, error) { return c.web.Fetch(ctx, request) })
-	default:
-		return run(call.Params, func(request web.FetchRequest) (web.ImageResponse, error) { return c.web.Image(ctx, request) })
-	}
+	return method.run(ctx, c, call.Params)
 }
 
 func (c calls) takeOutgoingSlot(ctx context.Context) (release func(), err error) {
@@ -266,16 +272,18 @@ func (c calls) takeOutgoingSlot(ctx context.Context) (release func(), err error)
 	}
 }
 
-func run[Params, Value any](raw json.RawMessage, call func(Params) (Value, error)) Result {
-	var params Params
-	if err := json.Unmarshal(raw, &params); err != nil {
-		return Result{Error: "malformed params"}
+func handler[Params, Value any](call func(context.Context, calls, Params) (Value, error)) func(context.Context, calls, json.RawMessage) Result {
+	return func(ctx context.Context, c calls, raw json.RawMessage) Result {
+		var params Params
+		if err := json.Unmarshal(raw, &params); err != nil {
+			return Result{Error: "malformed params"}
+		}
+		value, err := call(ctx, c, params)
+		if err != nil {
+			return Result{Error: err.Error()}
+		}
+		return Result{Value: value}
 	}
-	value, err := call(params)
-	if err != nil {
-		return Result{Error: err.Error()}
-	}
-	return Result{Value: value}
 }
 
 func openSession(store *sessions.Store, account string) Result {

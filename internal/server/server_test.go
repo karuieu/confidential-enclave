@@ -64,9 +64,9 @@ func callAs(t *testing.T, handler http.Handler, key *ecdh.PublicKey, account, me
 		session = newSession(t, handler, key, account)
 	}
 	body, replyKey := seal(t, key, Call{Method: method, Session: session, Params: marshal(t, params)})
-	grant, known := requiredGrant[method]
-	if !known {
-		grant = backendauth.GrantConnectors
+	grant := backendauth.GrantConnectors
+	if listed, known := accountMethods[method]; known {
+		grant = listed.grant
 	}
 	return sendWithGrant(t, handler, account, grant, body, replyKey)
 }

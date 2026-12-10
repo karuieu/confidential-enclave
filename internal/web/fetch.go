@@ -65,7 +65,6 @@ func checkFetchURL(address *url.URL) error {
 	return nil
 }
 
-// Fetch returns readable text and an optional card for the requested page.
 func (c *Client) Fetch(ctx context.Context, request FetchRequest) (FetchResponse, error) {
 	address, err := parseFetchURL(request.URL)
 	if err != nil {

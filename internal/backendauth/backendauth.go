@@ -80,7 +80,6 @@ func signed(key ed25519.PrivateKey, message []byte, timestamp, hash string) http
 	return header
 }
 
-// Identify verifies the headers and returns ErrUnsigned if the signature is absent.
 // Call BodyMatches before using the body.
 func Identify(key ed25519.PublicKey, header http.Header, now time.Time) (Caller, error) {
 	encoded := header.Get(HeaderSignature)
@@ -108,7 +107,6 @@ func Identify(key ed25519.PublicKey, header http.Header, now time.Time) (Caller,
 	return caller, nil
 }
 
-// BodyMatches says whether the body is the one the signature covers.
 func BodyMatches(header http.Header, body []byte) bool {
 	return header.Get(HeaderBody) == bodyHash(body)
 }

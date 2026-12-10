@@ -41,8 +41,7 @@ func NewStore() *Store {
 	return &Store{sessions: map[string]*session{}, now: time.Now}
 }
 
-// Open starts a session for the account and returns its ID. An account at its
-// limit loses its oldest session.
+// An account at its limit loses its oldest session.
 func (s *Store) Open(account string) (string, error) {
 	random := make([]byte, idSize)
 	if _, err := rand.Read(random); err != nil {
@@ -58,7 +57,6 @@ func (s *Store) Open(account string) (string, error) {
 	return id, nil
 }
 
-// Use records the request's HPKE encapsulation before execution.
 // An operation that fails after this point still consumes its encapsulation.
 func (s *Store) Use(account, id string, encapsulation []byte) error {
 	s.mu.Lock()

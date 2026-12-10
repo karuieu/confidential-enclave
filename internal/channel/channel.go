@@ -37,7 +37,6 @@ type ReplyKey struct {
 	encapsulation []byte
 }
 
-// Seal encrypts a request to the enclave's attested key.
 func Seal(enclaveKey *ecdh.PublicKey, plaintext []byte) (Request, *ReplyKey, error) {
 	recipient, err := hpke.NewDHKEMPublicKey(enclaveKey)
 	if err != nil {

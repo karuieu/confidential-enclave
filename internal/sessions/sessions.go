@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -45,7 +46,7 @@ func NewStore() *Store {
 func (s *Store) Open(account string) (string, error) {
 	random := make([]byte, idSize)
 	if _, err := rand.Read(random); err != nil {
-		return "", err
+		return "", fmt.Errorf("generate session ID: %w", err)
 	}
 	id := hex.EncodeToString(random)
 

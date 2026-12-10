@@ -1,11 +1,10 @@
-// Package sessions rejects replayed operations within an account's session.
-// Expiration uses monotonic elapsed time. Expired session IDs stay invalid.
 package sessions
 
 import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -43,12 +42,11 @@ func NewStore() *Store {
 	return &Store{sessions: map[string]*session{}, now: time.Now}
 }
 
-// Open starts a session for the account and returns its ID. An account at its
-// limit loses its oldest session.
+// An account at its limit loses its oldest session.
 func (s *Store) Open(account string) (string, error) {
 	random := make([]byte, idSize)
 	if _, err := rand.Read(random); err != nil {
-		return "", err
+		return "", fmt.Errorf("generate session ID: %w", err)
 	}
 	id := hex.EncodeToString(random)
 
@@ -60,7 +58,6 @@ func (s *Store) Open(account string) (string, error) {
 	return id, nil
 }
 
-// Use records the request's HPKE encapsulation before execution.
 // An operation that fails after this point still consumes its encapsulation.
 func (s *Store) Use(account, id string, encapsulation []byte) error {
 	s.mu.Lock()

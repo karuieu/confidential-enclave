@@ -1,5 +1,3 @@
-// Package channel seals requests with RFC 9180 HPKE in base mode using X25519, HKDF-SHA256, and AES-256-GCM.
-// Replies use an exported key, and internal/sessions enforces replay protection for session-bound calls.
 package channel
 
 import (
@@ -39,7 +37,6 @@ type ReplyKey struct {
 	encapsulation []byte
 }
 
-// Seal encrypts a request to the enclave's attested key.
 func Seal(enclaveKey *ecdh.PublicKey, plaintext []byte) (Request, *ReplyKey, error) {
 	recipient, err := hpke.NewDHKEMPublicKey(enclaveKey)
 	if err != nil {

@@ -1,4 +1,3 @@
-// Package relay sends connector requests from the enclave without logging tokens or conversation data.
 package relay
 
 import (

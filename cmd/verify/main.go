@@ -1,4 +1,3 @@
-// Command verify checks a running enclave against the measurements of a build.
 package main
 
 import (

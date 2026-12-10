@@ -1,6 +1,5 @@
 //go:build linux
 
-// Package boot sets up mounts, drivers, and networking for the enclave's init process.
 package boot
 
 import (
@@ -149,7 +148,10 @@ func loadModules() error {
 			return err
 		}
 	}
-	return lines.Err()
+	if err := lines.Err(); err != nil {
+		return fmt.Errorf("read module order: %w", err)
+	}
+	return nil
 }
 
 func loadModule(path string) error {

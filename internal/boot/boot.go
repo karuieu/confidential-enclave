@@ -1,6 +1,5 @@
 //go:build linux
 
-// Package boot sets up mounts, drivers, and networking for the enclave's init process.
 package boot
 
 import (

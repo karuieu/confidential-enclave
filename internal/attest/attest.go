@@ -1,5 +1,3 @@
-// Package attest produces and verifies the evidence that ties the enclave's
-// public key to the code it runs.
 package attest
 
 const (

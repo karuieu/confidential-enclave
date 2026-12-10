@@ -1,4 +1,3 @@
-// Package guard holds architecture tests that read the enclave's own source.
 package guard
 
 import (

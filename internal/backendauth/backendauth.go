@@ -1,5 +1,3 @@
-// Package backendauth verifies the backend's claims about the caller and its grant.
-// The backend signs the metadata and ciphertext without seeing the contents that the browser sealed.
 package backendauth
 
 import (

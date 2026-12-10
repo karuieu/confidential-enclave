@@ -1,4 +1,3 @@
-// Package web runs searches and page fetches inside the enclave without logging queries or URLs.
 package web
 
 import (

@@ -1,4 +1,3 @@
-// Command enclave is the program measured into the confidential VM image.
 package main
 
 import (

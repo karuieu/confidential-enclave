@@ -1,5 +1,3 @@
-// Package apps exchanges OAuth tokens inside the enclave so the backend never sees them.
-// The backend provisions client secrets after attestation on each boot.
 package apps
 
 import (

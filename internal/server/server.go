@@ -1,4 +1,3 @@
-// Package server is the enclave's HTTP surface.
 package server
 
 import (

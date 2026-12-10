@@ -1,5 +1,3 @@
-// Package sessions rejects replayed operations within an account's session.
-// Expiration uses monotonic elapsed time. Expired session IDs stay invalid.
 package sessions
 
 import (

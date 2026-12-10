@@ -10,9 +10,10 @@ import (
 
 const repoRoot = "../.."
 
-// README.md is the run book for building and verifying the image. Any other prose next to the code repeats what
-// the code says and goes stale.
-var allowedMarkdown = map[string]bool{"README.md": true}
+// README.md is the run book for building and verifying the image. AGENTS.md and claude.md point agents to the
+// project rules, which a checkout outside the project folder cannot see. Any other prose next to the code repeats
+// what the code says and goes stale.
+var allowedMarkdown = map[string]bool{"README.md": true, "AGENTS.md": true, "claude.md": true}
 
 func TestRepoKeepsNoUnlistedMarkdown(t *testing.T) {
 	found := 0

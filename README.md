@@ -157,7 +157,7 @@ limit, and connections are limited in total and per address.
 
 The backend and the link to it cannot read a sealed request, but either could
 send it again, and a repeated connector call sends the email a second time. So
-every call but `ping` and `session` names a session, and the enclave answers
+every call but `ping`, `session` and `apps` names a session, and the enclave answers
 each request of a session once. A session lasts an hour or 4096 requests and
 an account holds eight; after `session expired` the caller opens a new one and
 sends again. An ended session is never accepted again, whatever the host does
@@ -182,7 +182,7 @@ currencies anyone asked about.
 The certificate roots are compiled into the program. The DNS server and the
 host see which server is called; the certificate decides who is reached.
 
-GitHub, Google, Asana, HubSpot and Slack sign users in only through an app
+GitHub, Google, Asana, HubSpot, Slack, Microsoft and Dropbox sign users in only through an app
 Karui registered, which has a client secret. `token` makes that exchange
 inside the enclave, to a token address fixed in the program, so the user's
 tokens are seen by their browser and nobody else. The secrets are not in the

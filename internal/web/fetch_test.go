@@ -103,6 +103,37 @@ func TestFetchPassesPlainTextThrough(t *testing.T) {
 	}
 }
 
+func TestFetchReadsOlderEncodings(t *testing.T) {
+	const want = "Zażółć gęślą jaźń"
+	latin2 := "Za\xbf\xf3\xb3\xe6 g\xea\xb6l\xb1 ja\xbc\xf1"
+	windows1250 := "Za\xbf\xf3\xb3\xe6 g\xea\x9cl\xb9 ja\x9f\xf1"
+	for name, page := range map[string]struct{ contentType, body string }{
+		"named in the header": {"text/html; charset=iso-8859-2", "<p>" + latin2},
+		"named in the page":   {"text/html", `<meta charset="windows-1250"><p>` + windows1250},
+		"plain text":          {"text/plain; charset=windows-1250", windows1250},
+		"UTF-8 unnamed":       {"text/html", "<p>" + strings.Repeat("word ", 400) + "</p><p>" + want},
+	} {
+		server := serve(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", page.contentType)
+			_, _ = w.Write([]byte(page.body))
+		})
+		got, err := New(allowAnyAddr).Fetch(context.Background(), FetchRequest{URL: server.URL})
+		if err != nil || !strings.HasSuffix(got.Text, want) {
+			t.Errorf("%s: text = %q (err %v), want it to end with %q", name, got.Text, err, want)
+		}
+	}
+}
+
+func TestFetchReadsAUTF8PageCutInsideACharacter(t *testing.T) {
+	head := "<p>" + strings.Repeat("word ", 300) + "zażółć</p><script>"
+	filler := strings.Repeat("a", fetchMaxBodyBytes-len(head)-1)
+	server := page(t, "text/html", head+filler+"ż</script>")
+	got, err := New(allowAnyAddr).Fetch(context.Background(), FetchRequest{URL: server.URL})
+	if err != nil || !strings.HasSuffix(got.Text, "zażółć") || !got.Truncated {
+		t.Errorf("text ends with %q, truncated = %v, err = %v", got.Text[max(0, len(got.Text)-20):], got.Truncated, err)
+	}
+}
+
 func TestFetchRefusesBinaryContent(t *testing.T) {
 	server := page(t, "application/pdf", "%PDF-1.7")
 	if _, err := New(allowAnyAddr).Fetch(context.Background(), FetchRequest{URL: server.URL}); !errors.Is(err, ErrFetchUnsupported) {

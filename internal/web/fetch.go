@@ -15,6 +15,7 @@ import (
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
+	"golang.org/x/net/html/charset"
 
 	"karui/enclave/internal/relay"
 )
@@ -102,6 +103,10 @@ func (c *Client) fetchPage(ctx context.Context, address *url.URL) (FetchResponse
 	if err != nil {
 		return FetchResponse{}, ErrFetchFailed
 	}
+	bodyCut := len(body) == fetchMaxBodyBytes
+	if bodyCut {
+		body = withoutCutRune(body)
+	}
 	title, text, preview, err := readablePage(response.Header.Get("Content-Type"), body)
 	if err != nil {
 		return FetchResponse{}, err
@@ -112,7 +117,7 @@ func (c *Client) fetchPage(ctx context.Context, address *url.URL) (FetchResponse
 		URL:       response.Request.URL.String(),
 		Title:     title,
 		Text:      text,
-		Truncated: cut || len(body) == fetchMaxBodyBytes,
+		Truncated: cut || bodyCut,
 		Card:      preview.card(title, response.Request.URL),
 	}, nil
 }
@@ -145,13 +150,39 @@ func readablePage(contentType string, body []byte) (title, text string, preview 
 	mediaType, _, _ := mime.ParseMediaType(contentType)
 	switch mediaType {
 	case "text/html", "application/xhtml+xml":
-		title, text, preview = extractPage(body)
+		title, text, preview = extractPage(toUTF8(body, contentType))
 		return title, text, preview, nil
 	case "text/plain", "text/markdown", "application/json":
-		return "", string(body), openGraph{}, nil
+		return "", string(toUTF8(body, contentType)), openGraph{}, nil
 	default:
 		return "", "", openGraph{}, ErrFetchUnsupported
 	}
+}
+
+// Half a character at the end would make toUTF8 take a UTF-8 page for an older encoding.
+func withoutCutRune(body []byte) []byte {
+	for start := len(body) - 1; start >= 0 && start >= len(body)-utf8.UTFMax; start-- {
+		if utf8.RuneStart(body[start]) {
+			if !utf8.FullRune(body[start:]) {
+				return body[:start]
+			}
+			break
+		}
+	}
+	return body
+}
+
+// Older pages, many Polish ones among them, still come in ISO-8859-2 or windows-1250.
+func toUTF8(body []byte, contentType string) []byte {
+	if utf8.Valid(body) {
+		return body
+	}
+	encoding, _, _ := charset.DetermineEncoding(body, contentType)
+	decoded, err := encoding.NewDecoder().Bytes(body)
+	if err != nil {
+		return body
+	}
+	return decoded
 }
 
 var hiddenElements = map[atom.Atom]bool{

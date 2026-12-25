@@ -66,14 +66,26 @@ var passedHeaders = map[string]bool{
 	"Prefer":               true,
 }
 
-// Ranges that IsGlobalUnicast and IsPrivate let through but that never hold a
-// public server.
+// Every public IPv6 address comes from this range. The ones that carry an IPv4
+// address for a NAT64 gateway (64:ff9b::/96, 64:ff9b:1::/48) lie outside it.
+var publicIPv6 = netip.MustParsePrefix("2000::/3")
+
+// Ranges that the checks in isPublic let through but that never hold a public
+// server (the IANA special-purpose address registries).
 var nonPublicPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
 	netip.MustParsePrefix("100.64.0.0/10"),
 	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"),
 	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"),
+	netip.MustParsePrefix("203.0.113.0/24"),
 	netip.MustParsePrefix("240.0.0.0/4"),
+	netip.MustParsePrefix("2001::/23"), // Teredo, which carries an IPv4 address, among others
+	netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"), // 6to4, which carries an IPv4 address
+	netip.MustParsePrefix("3fff::/20"),
 }
 
 // IsPublicHTTPS restricts connector requests to public addresses on port 443.
@@ -89,6 +101,9 @@ func IsPublicWeb(ap netip.AddrPort) bool {
 func isPublic(addr netip.Addr) bool {
 	addr = addr.Unmap()
 	if !addr.IsGlobalUnicast() || addr.IsPrivate() {
+		return false
+	}
+	if addr.Is6() && !publicIPv6.Contains(addr) {
 		return false
 	}
 	for _, prefix := range nonPublicPrefixes {

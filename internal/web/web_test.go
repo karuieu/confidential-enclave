@@ -94,6 +94,19 @@ func TestSearchNeedsAQueryAndAKey(t *testing.T) {
 	}
 }
 
+func TestSearchDoesNotFollowARedirect(t *testing.T) {
+	client := searchClient(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/elsewhere" {
+			t.Errorf("the redirect was followed with the key %q", r.Header.Get("X-Subscription-Token"))
+			return
+		}
+		http.Redirect(w, r, "/elsewhere", http.StatusFound)
+	})
+	if _, err := client.Search(context.Background(), SearchRequest{Query: "q"}); !errors.Is(err, ErrSearchFailed) {
+		t.Errorf("err = %v, want ErrSearchFailed", err)
+	}
+}
+
 func TestSearchErrorsDoNotRepeatTheQuery(t *testing.T) {
 	const secret = "private-query"
 	for name, handler := range map[string]http.HandlerFunc{

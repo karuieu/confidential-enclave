@@ -59,13 +59,16 @@ type Client struct {
 // New takes the check every connection has to pass, after DNS.
 func New(allowAddr func(netip.AddrPort) bool) *Client {
 	return &Client{
-		search:         &http.Client{Timeout: searchTimeout, Transport: relay.Transport(searchTimeout, allowAddr)},
+		search:         &http.Client{Timeout: searchTimeout, Transport: relay.Transport(searchTimeout, allowAddr), CheckRedirect: refuseRedirect},
 		pages:          &http.Client{Timeout: fetchTimeout, Transport: relay.Transport(fetchTimeout, allowAddr), CheckRedirect: checkRedirect},
 		searchEndpoint: searchEndpoint,
 		ecbRates:       newECBRatesCache(ecbRatesAddress),
 		weather:        newWeatherSources(nominatimAddress, metForecastAddress, nominatimInterval),
 	}
 }
+
+// Go would send the search key on to whatever address a redirect names.
+func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // SetSearchKey installs the runtime key that the backend provisions alongside OAuth credentials.
 func (c *Client) SetSearchKey(key string) {

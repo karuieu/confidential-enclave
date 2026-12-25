@@ -7,8 +7,10 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const ecbSample = `<?xml version="1.0" encoding="UTF-8"?>
@@ -74,7 +76,7 @@ func TestFetchConvertsWithTheECBRates(t *testing.T) {
 		t.Errorf("the daily file was read %d times; one file serves every pair for an hour", calls.Load())
 	}
 
-	for _, query := range []string{"?from=USD&to=RUB", "?from=PLN&to=PLN", "?to=PLN", "?from=USD&to=PLN&amount=-5", "?from=USD&to=PLN&amount=1e20"} {
+	for _, query := range []string{"?from=USD&to=RUB", "?from=PLN&to=PLN", "?to=PLN", "?from=USD&to=PLN&amount=-5", "?from=USD&to=PLN&amount=1e20", "?from=USD&to=PLN&amount=nan"} {
 		if _, err := s.Fetch(context.Background(), FetchRequest{URL: ecbRatesAddress + query}); !errors.Is(err, ErrFetchNoRate) {
 			t.Errorf("%s: error = %v, want ErrFetchNoRate", query, err)
 		}
@@ -99,6 +101,37 @@ func TestECBRatesOutliveAnOutage(t *testing.T) {
 	got, err := s.Fetch(context.Background(), FetchRequest{URL: address})
 	if err != nil || got.Card.AsOf != "2026-11-16" || calls.Load() != 3 {
 		t.Errorf("an old file must still answer, with its day, while the ECB is down: %+v %v (calls %d)", got.Card, err, calls.Load())
+	}
+}
+
+func TestECBRatesAreReadOnceForEveryoneWaiting(t *testing.T) {
+	const callers = 4
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		time.Sleep(300 * time.Millisecond)
+		http.Error(w, "down", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(server.Close)
+	client := New(allowAnyAddr)
+	client.ecbRates = newECBRatesCache(server.URL)
+	read := func() {
+		if _, err := client.ecbRates.get(context.Background(), client); !errors.Is(err, ErrFetchPageStatus) {
+			t.Errorf("err = %v, want ErrFetchPageStatus", err)
+		}
+	}
+
+	var waiting sync.WaitGroup
+	for range callers {
+		waiting.Go(read)
+	}
+	waiting.Wait()
+	if calls.Load() != 1 {
+		t.Errorf("%d callers at once read the file %d times, want 1", callers, calls.Load())
+	}
+	read()
+	if calls.Load() != 2 {
+		t.Errorf("a later caller must try again: %d reads, want 2", calls.Load())
 	}
 }
 

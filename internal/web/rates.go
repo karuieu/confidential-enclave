@@ -36,6 +36,8 @@ type ecbRatesCache struct {
 	mu      sync.Mutex
 	rates   ecbRates
 	fetched time.Time
+	failed  time.Time
+	failure error
 }
 
 func newECBRatesCache(source string) *ecbRatesCache {
@@ -52,7 +54,7 @@ func readECBRates(ctx context.Context, c *Client, u *url.URL) (FetchResponse, er
 	amount := 1.0
 	if raw := query.Get("amount"); raw != "" {
 		parsed, err := strconv.ParseFloat(strings.ReplaceAll(raw, ",", ""), 64)
-		if err != nil || parsed <= 0 || parsed > maxRateAmount {
+		if err != nil || math.IsNaN(parsed) || parsed <= 0 || parsed > maxRateAmount {
 			return FetchResponse{}, ErrFetchNoRate
 		}
 		amount = parsed
@@ -81,17 +83,27 @@ func readECBRates(ctx context.Context, c *Client, u *url.URL) (FetchResponse, er
 }
 
 func (cache *ecbRatesCache) get(ctx context.Context, c *Client) (ecbRates, error) {
+	arrived := time.Now()
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	if cache.rates.day != "" && time.Since(cache.fetched) < ecbRatesFor {
 		return cache.rates, nil
 	}
-	rates, err := fetchECBRates(ctx, c, cache.source)
-	switch {
-	case err == nil:
-		cache.rates, cache.fetched = rates, time.Now()
-		return rates, nil
-	case cache.rates.day != "":
+	// Callers that waited here while a read failed share its outcome. If each tried again in turn, a silent ECB
+	// server would hold all of the enclave's places for outgoing calls for minutes.
+	err := cache.failure
+	if !cache.failed.After(arrived) {
+		var rates ecbRates
+		if rates, err = fetchECBRates(ctx, c, cache.source); err == nil {
+			cache.rates, cache.fetched = rates, time.Now()
+			return rates, nil
+		}
+		// A caller that gave up says nothing about the ECB.
+		if ctx.Err() == nil {
+			cache.failed, cache.failure = time.Now(), err
+		}
+	}
+	if cache.rates.day != "" {
 		// During an outage, both the card and the text still show the rates' original date.
 		return cache.rates, nil
 	}

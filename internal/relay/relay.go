@@ -24,8 +24,10 @@ const (
 	timeout       = 60 * time.Second
 	maxURLChars   = 2048
 	maxReplyBytes = 4 << 20
-	httpPort      = 80
-	httpsPort     = 443
+	// Headers come back outside maxReplyBytes, and Go's own limit is 10 MB.
+	maxReplyHeaderBytes = 256 << 10
+	httpPort            = 80
+	httpsPort           = 443
 	// UserAgent names Karui to every server the enclave calls.
 	UserAgent = "Karui/1.0 (+https://karui.eu)"
 )
@@ -145,13 +147,14 @@ func Transport(timeout time.Duration, allowAddr func(netip.AddrPort) bool) *http
 		},
 	}
 	return &http.Transport{
-		Proxy:                 nil,
-		DialContext:           dialer.DialContext,
-		ForceAttemptHTTP2:     true,
-		TLSHandshakeTimeout:   timeout,
-		ResponseHeaderTimeout: timeout,
-		MaxIdleConns:          10,
-		IdleConnTimeout:       30 * time.Second,
+		Proxy:                  nil,
+		DialContext:            dialer.DialContext,
+		ForceAttemptHTTP2:      true,
+		TLSHandshakeTimeout:    timeout,
+		ResponseHeaderTimeout:  timeout,
+		MaxResponseHeaderBytes: maxReplyHeaderBytes,
+		MaxIdleConns:           10,
+		IdleConnTimeout:        30 * time.Second,
 	}
 }
 

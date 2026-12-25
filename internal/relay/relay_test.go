@@ -188,6 +188,25 @@ func TestAnswerAboveTheLimitIsRefusedNotCut(t *testing.T) {
 	}
 }
 
+func TestHeadersAboveTheLimitAreRefused(t *testing.T) {
+	size := maxReplyHeaderBytes / 2
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("WWW-Authenticate", strings.Repeat("a", size))
+	}))
+	t.Cleanup(server.Close)
+	client := newClient(Transport(timeout, func(netip.AddrPort) bool { return true }))
+	res, err := client.Get(server.URL)
+	if err != nil {
+		t.Fatalf("below the limit: %v", err)
+	}
+	res.Body.Close()
+	size = 2 * maxReplyHeaderBytes
+	if res, err := client.Get(server.URL); err == nil {
+		res.Body.Close()
+		t.Error("headers above the limit were accepted")
+	}
+}
+
 func TestOnlyPublicAddressesPass(t *testing.T) {
 	for want, addresses := range map[bool][]string{
 		true: {

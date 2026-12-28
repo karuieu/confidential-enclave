@@ -157,6 +157,11 @@ func TestSymbolWords(t *testing.T) {
 		"partlycloudy_polartwilight":         "partly cloudy",
 		"lightrainshowersandthunder_day":     "light rain showers and thunder",
 		"lightssleetshowersandthunder_night": "light sleet showers and thunder",
+		"lightssnowshowersandthunder_day":    "light snow showers and thunder",
+		"lightsnow":                          "light snow",
+		"lightsleet":                         "light sleet",
+		"lightsnowshowers_day":               "light snow showers",
+		"lightsleetshowers_night":            "light sleet showers",
 		"heavysnow":                          "heavy snow",
 		"fog":                                "fog",
 	}

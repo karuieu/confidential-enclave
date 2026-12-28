@@ -305,7 +305,7 @@ func parseMETForecast(r io.Reader) (forecast, error) {
 // misspell some as "lightssleet" and "lightssnow".
 var symbolParts = strings.NewReplacer(
 	"clearsky", "clear sky", "partlycloudy", "partly cloudy", "andthunder", " and thunder", "showers", " showers",
-	"lights", "light ", "light", "light ", "heavy", "heavy ",
+	"lightssleet", "light sleet", "lightssnow", "light snow", "light", "light ", "heavy", "heavy ",
 )
 
 func symbolWords(code string) string {

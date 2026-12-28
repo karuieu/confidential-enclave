@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -88,7 +87,7 @@ func newHTTPClient() *http.Client {
 }
 
 func (c enclaveClient) fetchEvidence(nonce []byte) (attest.Evidence, error) {
-	res, err := c.http.Get(c.baseURL + "/attestation?nonce=" + hex.EncodeToString(nonce))
+	res, err := c.http.Get(c.baseURL + "/attestation?channel=2&nonce=" + hex.EncodeToString(nonce))
 	if err != nil {
 		return attest.Evidence{}, fmt.Errorf("fetch attestation: %w", err)
 	}
@@ -100,15 +99,14 @@ func (c enclaveClient) fetchEvidence(nonce []byte) (attest.Evidence, error) {
 }
 
 func (c enclaveClient) ping(publicKey []byte) error {
-	enclaveKey, err := ecdh.X25519().NewPublicKey(publicKey)
-	if err != nil {
-		return fmt.Errorf("read enclave key: %w", err)
+	if len(publicKey) != channel.HybridKeySize {
+		return errors.New("the enclave attested a key without ML-KEM-768")
 	}
 	call, err := json.Marshal(server.Call{Method: server.MethodPing})
 	if err != nil {
 		return err
 	}
-	request, replyKey, err := channel.Seal(enclaveKey, call)
+	request, replyKey, err := channel.Seal(publicKey, call)
 	if err != nil {
 		return err
 	}

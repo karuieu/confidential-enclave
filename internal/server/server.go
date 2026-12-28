@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"crypto/ecdh"
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
@@ -42,6 +41,9 @@ const (
 	maxOutgoingCalls = 64
 	outgoingCallWait = 5 * time.Second
 )
+
+// hybridChannel is what an app asks for at /attestation?channel=.
+const hybridChannel = "2"
 
 var errBusy = errors.New("Karui's enclave is busy. Try again in a moment.")
 
@@ -104,9 +106,19 @@ type Result struct {
 }
 
 // New uses the backend's public key to verify signatures on forwarded calls.
-func New(attester attest.Attester, key *ecdh.PrivateKey, backendKey ed25519.PublicKey) http.Handler {
+// The enclave's keys live only in this process's memory: a restart makes new
+// ones.
+func New(attester attest.Attester, backendKey ed25519.PublicKey) (http.Handler, error) {
+	keys, err := channel.NewKeys()
+	if err != nil {
+		return nil, err
+	}
+	return newHandler(attester, keys, backendKey), nil
+}
+
+func newHandler(attester attest.Attester, keys *channel.Keys, backendKey ed25519.PublicKey) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("GET /attestation", attestationHandler(attester, key.PublicKey().Bytes(), backendKey))
+	mux.Handle("GET /attestation", attestationHandler(attester, keys, backendKey))
 	connectors := relay.New(relay.IsPublicHTTPS)
 	calls := calls{
 		sessions: sessions.NewStore(),
@@ -115,11 +127,11 @@ func New(attester attest.Attester, key *ecdh.PrivateKey, backendKey ed25519.Publ
 		web:      web.New(relay.IsPublicWeb),
 		outgoing: make(chan struct{}, maxOutgoingCalls),
 	}
-	mux.Handle("POST /channel", channelHandler(key, backendKey, calls))
+	mux.Handle("POST /channel", channelHandler(keys, backendKey, calls))
 	return mux
 }
 
-func attestationHandler(attester attest.Attester, publicKey []byte, backendKey ed25519.PublicKey) http.HandlerFunc {
+func attestationHandler(attester attest.Attester, keys *channel.Keys, backendKey ed25519.PublicKey) http.HandlerFunc {
 	strangers := rate.NewLimiter(attestationsPerSecond, attestationBurst)
 	backend := rate.NewLimiter(backendAttestationsPerSecond, backendAttestationBurst)
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -135,6 +147,11 @@ func attestationHandler(attester attest.Attester, publicKey []byte, backendKey e
 		if err != nil || len(nonce) != attest.NonceSize {
 			http.Error(w, "nonce must be 32 hex-encoded bytes", http.StatusBadRequest)
 			return
+		}
+		// The evidence is for one key. Apps released before the hybrid key name no channel.
+		publicKey := keys.X25519PublicKey()
+		if r.URL.Query().Get("channel") == hybridChannel {
+			publicKey = keys.HybridPublicKey()
 		}
 		evidence, err := attester.Attest(nonce, publicKey)
 		if err != nil {
@@ -152,7 +169,7 @@ func signedByBackend(backendKey ed25519.PublicKey, r *http.Request) bool {
 	return err == nil && signer.Backend && backendauth.BodyMatches(r.Header, []byte(r.URL.Query().Get("nonce")))
 }
 
-func channelHandler(key *ecdh.PrivateKey, backendKey ed25519.PublicKey, calls calls) http.HandlerFunc {
+func channelHandler(keys *channel.Keys, backendKey ed25519.PublicKey, calls calls) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		signer, err := backendauth.Identify(backendKey, r.Header, time.Now())
 		unsigned := errors.Is(err, backendauth.ErrUnsigned)
@@ -178,7 +195,7 @@ func channelHandler(key *ecdh.PrivateKey, backendKey ed25519.PublicKey, calls ca
 			http.Error(w, "malformed sealed request", http.StatusBadRequest)
 			return
 		}
-		plaintext, replyKey, err := channel.Open(key, request)
+		plaintext, replyKey, err := keys.Open(request)
 		if err != nil {
 			http.Error(w, "sealed request does not open", http.StatusBadRequest)
 			return
@@ -215,7 +232,7 @@ type calls struct {
 type caller struct {
 	// Caller is empty when the backend did not sign the request.
 	backendauth.Caller
-	// request is the sealed request's one-time public key.
+	// request is the sealed request's encapsulation.
 	request []byte
 }
 

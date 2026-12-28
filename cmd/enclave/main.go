@@ -1,9 +1,7 @@
 package main
 
 import (
-	"crypto/ecdh"
 	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"flag"
@@ -72,12 +70,11 @@ func runAsInit() error {
 }
 
 func run(dev bool, listen string, backendKey ed25519.PublicKey) error {
-	// The key lives only in this process's memory: a restart makes a new one.
-	key, err := ecdh.X25519().GenerateKey(rand.Reader)
-	if err != nil {
-		return fmt.Errorf("generate enclave key: %w", err)
-	}
 	attester, err := openAttester(dev)
+	if err != nil {
+		return err
+	}
+	handler, err := server.New(attester, backendKey)
 	if err != nil {
 		return err
 	}
@@ -88,7 +85,7 @@ func run(dev bool, listen string, backendKey ed25519.PublicKey) error {
 	slog.Info("enclave listening", "address", listener.Addr().String(), "dev", dev)
 
 	srv := &http.Server{
-		Handler:        server.New(attester, key, backendKey),
+		Handler:        handler,
 		ReadTimeout:    readTimeout,
 		WriteTimeout:   writeTimeout,
 		IdleTimeout:    idleTimeout,

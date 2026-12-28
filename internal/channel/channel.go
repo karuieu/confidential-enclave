@@ -9,18 +9,55 @@ import (
 	"fmt"
 )
 
-const (
-	// info and replyLabel separate this protocol's keys from any other use
-	// of the same enclave key.
-	info       = "karui-enclave-channel-v1"
-	replyLabel = "karui-enclave-channel-v1 reply"
+const replyKeySize = 32
 
-	replyKeySize = 32
+// suite is one version of the channel. Its labels separate its keys from any
+// other use of the same enclave key.
+type suite struct {
+	kem        hpke.KEM
+	info       string
+	replyLabel string
+}
+
+var (
+	// hybrid stays closed unless both ML-KEM-768 and X25519 are broken, so
+	// traffic recorded today withstands a later quantum computer.
+	hybrid = suite{hpke.MLKEM768X25519(), "karui-enclave-channel-v2", "karui-enclave-channel-v2 reply"}
+	// x25519 serves the apps released before hybrid.
+	x25519 = suite{hpke.DHKEM(ecdh.X25519()), "karui-enclave-channel-v1", "karui-enclave-channel-v1 reply"}
 )
+
+const (
+	// HybridKeySize is the length of an ML-KEM-768 public key and an X25519 one.
+	HybridKeySize = 1184 + 32
+	x25519KeySize = 32
+)
+
+// Keys are the enclave's private keys, one for each version of the channel.
+type Keys struct {
+	hybrid hpke.PrivateKey
+	x25519 hpke.PrivateKey
+}
+
+func NewKeys() (*Keys, error) {
+	hybridKey, err := hybrid.kem.GenerateKey()
+	if err != nil {
+		return nil, fmt.Errorf("generate hybrid key: %w", err)
+	}
+	x25519Key, err := x25519.kem.GenerateKey()
+	if err != nil {
+		return nil, fmt.Errorf("generate X25519 key: %w", err)
+	}
+	return &Keys{hybrid: hybridKey, x25519: x25519Key}, nil
+}
+
+func (k *Keys) HybridPublicKey() []byte { return k.hybrid.PublicKey().Bytes() }
+
+func (k *Keys) X25519PublicKey() []byte { return k.x25519.PublicKey().Bytes() }
 
 // Request is a message sealed to the enclave's public key.
 type Request struct {
-	// Encapsulation is the sender's one-time public key.
+	// Encapsulation is what the enclave needs to finish the key exchange, new for every request.
 	Encapsulation []byte `json:"encapsulation"`
 	Ciphertext    []byte `json:"ciphertext"`
 }
@@ -37,12 +74,17 @@ type ReplyKey struct {
 	encapsulation []byte
 }
 
-func Seal(enclaveKey *ecdh.PublicKey, plaintext []byte) (Request, *ReplyKey, error) {
-	recipient, err := hpke.NewDHKEMPublicKey(enclaveKey)
+// Seal takes either of the enclave's public keys; its length names the version.
+func Seal(enclaveKey, plaintext []byte) (Request, *ReplyKey, error) {
+	version := hybrid
+	if len(enclaveKey) == x25519KeySize {
+		version = x25519
+	}
+	recipient, err := version.kem.NewPublicKey(enclaveKey)
 	if err != nil {
 		return Request{}, nil, fmt.Errorf("use enclave key: %w", err)
 	}
-	encapsulation, sender, err := hpke.NewSender(recipient, hpke.HKDFSHA256(), hpke.AES256GCM(), []byte(info))
+	encapsulation, sender, err := hpke.NewSender(recipient, hpke.HKDFSHA256(), hpke.AES256GCM(), []byte(version.info))
 	if err != nil {
 		return Request{}, nil, fmt.Errorf("start key exchange: %w", err)
 	}
@@ -50,19 +92,19 @@ func Seal(enclaveKey *ecdh.PublicKey, plaintext []byte) (Request, *ReplyKey, err
 	if err != nil {
 		return Request{}, nil, fmt.Errorf("seal request: %w", err)
 	}
-	replyKey, err := newReplyKey(sender, encapsulation)
+	replyKey, err := version.newReplyKey(sender, encapsulation)
 	if err != nil {
 		return Request{}, nil, err
 	}
 	return Request{Encapsulation: encapsulation, Ciphertext: ciphertext}, replyKey, nil
 }
 
-func Open(enclaveKey *ecdh.PrivateKey, request Request) ([]byte, *ReplyKey, error) {
-	key, err := hpke.NewDHKEMPrivateKey(enclaveKey)
-	if err != nil {
-		return nil, nil, fmt.Errorf("use enclave key: %w", err)
+func (k *Keys) Open(request Request) ([]byte, *ReplyKey, error) {
+	version, key := hybrid, k.hybrid
+	if len(request.Encapsulation) == x25519KeySize {
+		version, key = x25519, k.x25519
 	}
-	recipient, err := hpke.NewRecipient(request.Encapsulation, key, hpke.HKDFSHA256(), hpke.AES256GCM(), []byte(info))
+	recipient, err := hpke.NewRecipient(request.Encapsulation, key, hpke.HKDFSHA256(), hpke.AES256GCM(), []byte(version.info))
 	if err != nil {
 		return nil, nil, fmt.Errorf("finish key exchange: %w", err)
 	}
@@ -70,7 +112,7 @@ func Open(enclaveKey *ecdh.PrivateKey, request Request) ([]byte, *ReplyKey, erro
 	if err != nil {
 		return nil, nil, fmt.Errorf("open request: %w", err)
 	}
-	replyKey, err := newReplyKey(recipient, request.Encapsulation)
+	replyKey, err := version.newReplyKey(recipient, request.Encapsulation)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -81,8 +123,8 @@ type exporter interface {
 	Export(exporterContext string, length int) ([]byte, error)
 }
 
-func newReplyKey(exchange exporter, encapsulation []byte) (*ReplyKey, error) {
-	secret, err := exchange.Export(replyLabel, replyKeySize)
+func (s suite) newReplyKey(exchange exporter, encapsulation []byte) (*ReplyKey, error) {
+	secret, err := exchange.Export(s.replyLabel, replyKeySize)
 	if err != nil {
 		return nil, fmt.Errorf("derive reply key: %w", err)
 	}

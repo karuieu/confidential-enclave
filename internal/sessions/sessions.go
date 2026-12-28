@@ -2,6 +2,7 @@ package sessions
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -28,8 +29,9 @@ var (
 type session struct {
 	account string
 	opened  time.Time
-	// A replay retains its HPKE encapsulation, which is bound to the ciphertext.
-	answered map[string]struct{}
+	// A replay retains its HPKE encapsulation, which is bound to the ciphertext. A hybrid one takes over 1 KB, so
+	// only its hash is kept.
+	answered map[[sha256.Size]byte]struct{}
 }
 
 type Store struct {
@@ -54,7 +56,7 @@ func (s *Store) Open(account string) (string, error) {
 	defer s.mu.Unlock()
 	now := s.now()
 	s.makeRoom(account, now)
-	s.sessions[id] = &session{account: account, opened: now, answered: map[string]struct{}{}}
+	s.sessions[id] = &session{account: account, opened: now, answered: map[[sha256.Size]byte]struct{}{}}
 	return id, nil
 }
 
@@ -70,7 +72,7 @@ func (s *Store) Use(account, id string, encapsulation []byte) error {
 		delete(s.sessions, id)
 		return ErrExpired
 	}
-	request := string(encapsulation)
+	request := sha256.Sum256(encapsulation)
 	if _, repeated := held.answered[request]; repeated {
 		return ErrRepeated
 	}

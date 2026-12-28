@@ -1,27 +1,29 @@
 package main
 
 import (
-	"bytes"
-	"crypto/ecdh"
-	"crypto/rand"
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"karui/enclave/internal/attest"
+	"karui/enclave/internal/channel"
 	"karui/enclave/internal/server"
 )
 
-func newKey(t *testing.T) *ecdh.PrivateKey {
+func startEnclave(t *testing.T, attester attest.Attester) *httptest.Server {
 	t.Helper()
-	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	handler, err := server.New(attester, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return key
+	enclave := httptest.NewServer(handler)
+	t.Cleanup(enclave.Close)
+	return enclave
 }
 
 // relayedEvidence serves another enclave's evidence without holding its key.
@@ -65,25 +67,18 @@ func TestReadMeasurementsRejectsUnusableFiles(t *testing.T) {
 }
 
 func TestRunAgainstDevEnclave(t *testing.T) {
-	key := newKey(t)
-	enclave := httptest.NewServer(server.New(attest.Dev{}, key, nil))
-	defer enclave.Close()
+	enclave := startEnclave(t, attest.Dev{})
 
 	if _, err := run(enclave.URL, "", false); err == nil {
 		t.Fatal("dev enclave accepted without -insecure-dev")
 	}
-	verified, err := run(enclave.URL, "", true)
-	if err != nil {
+	if _, err := run(enclave.URL, "", true); err != nil {
 		t.Fatalf("run: %v", err)
-	}
-	if !bytes.Equal(verified.PublicKey, key.PublicKey().Bytes()) {
-		t.Errorf("public key = %x, want %x", verified.PublicKey, key.PublicKey().Bytes())
 	}
 }
 
 func TestRunDoesNotFollowRedirects(t *testing.T) {
-	enclave := httptest.NewServer(server.New(attest.Dev{}, newKey(t), nil))
-	defer enclave.Close()
+	enclave := startEnclave(t, attest.Dev{})
 	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, enclave.URL+r.URL.RequestURI(), http.StatusFound)
 	}))
@@ -95,10 +90,31 @@ func TestRunDoesNotFollowRedirects(t *testing.T) {
 }
 
 func TestRunRejectsRelayedEvidence(t *testing.T) {
-	impostor := httptest.NewServer(server.New(relayedEvidence{publicKey: newKey(t).PublicKey().Bytes()}, newKey(t), nil))
-	defer impostor.Close()
+	other, err := channel.NewKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	impostor := startEnclave(t, relayedEvidence{publicKey: other.HybridPublicKey()})
 
 	if _, err := run(impostor.URL, "", true); err == nil {
 		t.Fatal("accepted an address that does not hold the attested key")
+	}
+}
+
+// A server between the verifier and the enclave can drop the request for the
+// hybrid key.
+func TestRunRejectsTheOldKey(t *testing.T) {
+	enclave := startEnclave(t, attest.Dev{})
+	stripper := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		target, _ := url.Parse(enclave.URL)
+		query := r.URL.Query()
+		query.Del("channel")
+		r.URL.RawQuery = query.Encode()
+		httputil.NewSingleHostReverseProxy(target).ServeHTTP(w, r)
+	}))
+	defer stripper.Close()
+
+	if _, err := run(stripper.URL, "", true); err == nil {
+		t.Fatal("accepted a key without ML-KEM-768")
 	}
 }

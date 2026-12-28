@@ -120,8 +120,15 @@ enclave passes it on and cannot forge it.
 ## The sealed channel
 
 `POST /channel` takes a request encrypted to the attested public key (HPKE,
-RFC 9180: X25519, HKDF-SHA256, AES-256-GCM) and answers encrypted to the
-sender, so neither the host nor anything on the way reads either.
+RFC 9180: ML-KEM-768 with X25519, HKDF-SHA256, AES-256-GCM) and answers
+encrypted to the sender, so neither the host nor anything on the way reads
+either. The exchange stays closed unless both ML-KEM-768 and X25519 are
+broken, so traffic recorded today withstands a later quantum computer.
+
+The enclave attests that key to a client that asks for it with
+`GET /attestation?channel=2&nonce=<hex>`. Without `channel` it attests a
+second key, for X25519 alone, which serves the apps released before this one.
+The parameter travels in the clear, so a client has to refuse the shorter key.
 
 | Call | What it does |
 |---|---|

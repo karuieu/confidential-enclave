@@ -49,10 +49,10 @@ func TestCallsNeverLogContent(t *testing.T) {
 			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 			t.Cleanup(func() { slog.SetDefault(previous) })
 
-			key := newKey(t)
-			handler := New(attest.Dev{}, key, testBackendPublic)
-			callAs(t, handler, key.PublicKey(), asBackend, MethodApps, testApps)
-			callAs(t, handler, key.PublicKey(), c.account, c.method, c.params)
+			keys := newKeys(t)
+			handler := newHandler(attest.Dev{}, keys, testBackendPublic)
+			callAs(t, handler, keys.HybridPublicKey(), asBackend, MethodApps, testApps)
+			callAs(t, handler, keys.HybridPublicKey(), c.account, c.method, c.params)
 
 			if strings.Contains(logs.String(), canary) {
 				t.Errorf("content reached the logs: %q", logs.String())

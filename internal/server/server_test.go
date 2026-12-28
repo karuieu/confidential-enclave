@@ -3,7 +3,6 @@ package server
 import (
 	"bytes"
 	"context"
-	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
@@ -30,13 +29,13 @@ func (failingAttester) Attest([]byte, []byte) (attest.Evidence, error) {
 	return attest.Evidence{}, errors.New("module unavailable")
 }
 
-func newKey(t *testing.T) *ecdh.PrivateKey {
+func newKeys(t *testing.T) *channel.Keys {
 	t.Helper()
-	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	keys, err := channel.NewKeys()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return key
+	return keys
 }
 
 const (
@@ -49,7 +48,7 @@ var testBackendPublic, testBackendPrivate, _ = ed25519.GenerateKey(rand.Reader)
 
 // call seals a call to the enclave, signed by the backend for testAccount,
 // and returns the opened result.
-func call(t *testing.T, handler http.Handler, key *ecdh.PublicKey, method string, params any) Result {
+func call(t *testing.T, handler http.Handler, key []byte, method string, params any) Result {
 	t.Helper()
 	return callAs(t, handler, key, testAccount, method, params)
 }
@@ -57,7 +56,7 @@ func call(t *testing.T, handler http.Handler, key *ecdh.PublicKey, method string
 // callAs is call for a chosen account; an empty account sends the request
 // without the backend's signature, as a stranger would. A signed call runs
 // in a session of its own.
-func callAs(t *testing.T, handler http.Handler, key *ecdh.PublicKey, account, method string, params any) Result {
+func callAs(t *testing.T, handler http.Handler, key []byte, account, method string, params any) Result {
 	t.Helper()
 	session := ""
 	if account != "" && account != asBackend && method != MethodPing && method != MethodSession {
@@ -71,7 +70,7 @@ func callAs(t *testing.T, handler http.Handler, key *ecdh.PublicKey, account, me
 	return sendWithGrant(t, handler, account, grant, body, replyKey)
 }
 
-func newSession(t *testing.T, handler http.Handler, key *ecdh.PublicKey, account string) string {
+func newSession(t *testing.T, handler http.Handler, key []byte, account string) string {
 	t.Helper()
 	body, replyKey := seal(t, key, Call{Method: MethodSession})
 	id, ok := send(t, handler, account, body, replyKey).Value.(string)
@@ -90,7 +89,7 @@ func marshal(t *testing.T, value any) []byte {
 	return encoded
 }
 
-func seal(t *testing.T, key *ecdh.PublicKey, call Call) ([]byte, *channel.ReplyKey) {
+func seal(t *testing.T, key []byte, call Call) ([]byte, *channel.ReplyKey) {
 	t.Helper()
 	request, replyKey, err := channel.Seal(key, marshal(t, call))
 	if err != nil {
@@ -156,31 +155,43 @@ func get(t *testing.T, handler http.Handler, target string) *httptest.ResponseRe
 	return recorder
 }
 
-func TestAttestationBindsNonceAndKey(t *testing.T) {
-	key := newKey(t)
-	publicKey := key.PublicKey().Bytes()
+func TestAttestationBindsNonceAndTheKeyAskedFor(t *testing.T) {
+	keys := newKeys(t)
 	nonce := bytes.Repeat([]byte{0x22}, attest.NonceSize)
-	handler := New(attest.Dev{}, key, testBackendPublic)
+	handler := newHandler(attest.Dev{}, keys, testBackendPublic)
 
-	recorder := get(t, handler, "/attestation?nonce="+hex.EncodeToString(nonce))
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", recorder.Code)
+	for query, publicKey := range map[string][]byte{
+		"":           keys.X25519PublicKey(),
+		"&channel=2": keys.HybridPublicKey(),
+	} {
+		recorder := get(t, handler, "/attestation?nonce="+hex.EncodeToString(nonce)+query)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("%q: status = %d, want 200", query, recorder.Code)
+		}
+		var evidence attest.Evidence
+		if err := json.Unmarshal(recorder.Body.Bytes(), &evidence); err != nil {
+			t.Fatalf("%q: decode evidence: %v", query, err)
+		}
+		verified, err := attest.Verify(evidence, attest.Policy{Nonce: nonce, AllowDev: true})
+		if err != nil {
+			t.Fatalf("%q: Verify: %v", query, err)
+		}
+		if !bytes.Equal(verified.PublicKey, publicKey) {
+			t.Errorf("%q: public key = %x, want %x", query, verified.PublicKey, publicKey)
+		}
 	}
-	var evidence attest.Evidence
-	if err := json.Unmarshal(recorder.Body.Bytes(), &evidence); err != nil {
-		t.Fatalf("decode evidence: %v", err)
-	}
-	verified, err := attest.Verify(evidence, attest.Policy{Nonce: nonce, AllowDev: true})
-	if err != nil {
-		t.Fatalf("Verify: %v", err)
-	}
-	if !bytes.Equal(verified.PublicKey, publicKey) {
-		t.Errorf("public key = %x, want %x", verified.PublicKey, publicKey)
+}
+
+func TestAppsReleasedBeforeTheHybridKeyStillGetAnswers(t *testing.T) {
+	keys := newKeys(t)
+	handler := newHandler(attest.Dev{}, keys, testBackendPublic)
+	if result := call(t, handler, keys.X25519PublicKey(), MethodRelay, relay.Request{URL: "https://127.0.0.1/mcp"}); result.Error != relay.ErrBlocked.Error() {
+		t.Errorf("result = %+v, want the relay's refusal", result)
 	}
 }
 
 func TestAttestationRejectsBadNonce(t *testing.T) {
-	handler := New(attest.Dev{}, newKey(t), testBackendPublic)
+	handler := newHandler(attest.Dev{}, newKeys(t), testBackendPublic)
 	for _, nonce := range []string{"", "zz", "0011", hex.EncodeToString(make([]byte, 33))} {
 		if recorder := get(t, handler, "/attestation?nonce="+nonce); recorder.Code != http.StatusBadRequest {
 			t.Errorf("nonce %q: status = %d, want 400", nonce, recorder.Code)
@@ -190,7 +201,7 @@ func TestAttestationRejectsBadNonce(t *testing.T) {
 
 func TestAttestationFailureIsNotLeaked(t *testing.T) {
 	nonce := hex.EncodeToString(make([]byte, attest.NonceSize))
-	recorder := get(t, New(failingAttester{}, newKey(t), testBackendPublic), "/attestation?nonce="+nonce)
+	recorder := get(t, newHandler(failingAttester{}, newKeys(t), testBackendPublic), "/attestation?nonce="+nonce)
 	if recorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d, want 503", recorder.Code)
 	}
@@ -200,7 +211,7 @@ func TestAttestationFailureIsNotLeaked(t *testing.T) {
 }
 
 func TestAttestationIsRateLimited(t *testing.T) {
-	handler := New(attest.Dev{}, newKey(t), testBackendPublic)
+	handler := newHandler(attest.Dev{}, newKeys(t), testBackendPublic)
 	target := "/attestation?nonce=" + hex.EncodeToString(make([]byte, attest.NonceSize))
 
 	limited := false
@@ -213,48 +224,48 @@ func TestAttestationIsRateLimited(t *testing.T) {
 }
 
 func TestChannelAnswersSealedPing(t *testing.T) {
-	key := newKey(t)
-	result := call(t, New(attest.Dev{}, key, testBackendPublic), key.PublicKey(), MethodPing, nil)
+	keys := newKeys(t)
+	result := call(t, newHandler(attest.Dev{}, keys, testBackendPublic), keys.HybridPublicKey(), MethodPing, nil)
 	if result.Value != "pong" || result.Error != "" {
 		t.Errorf("result = %+v", result)
 	}
 }
 
 func TestChannelSealsErrorsToo(t *testing.T) {
-	key := newKey(t)
-	result := call(t, New(attest.Dev{}, key, testBackendPublic), key.PublicKey(), "no-such-method", nil)
+	keys := newKeys(t)
+	result := call(t, newHandler(attest.Dev{}, keys, testBackendPublic), keys.HybridPublicKey(), "no-such-method", nil)
 	if result.Error != "unknown method" {
 		t.Errorf("result = %+v", result)
 	}
 }
 
 func TestChannelRejectsRequestForAnotherKey(t *testing.T) {
-	request, _, err := channel.Seal(newKey(t).PublicKey(), []byte(`{"method":"ping"}`))
+	request, _, err := channel.Seal(newKeys(t).HybridPublicKey(), []byte(`{"method":"ping"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	body, _ := json.Marshal(request)
 	recorder := httptest.NewRecorder()
-	New(attest.Dev{}, newKey(t), testBackendPublic).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/channel", bytes.NewReader(body)))
+	newHandler(attest.Dev{}, newKeys(t), testBackendPublic).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/channel", bytes.NewReader(body)))
 	if recorder.Code != http.StatusBadRequest {
 		t.Errorf("status = %d, want 400", recorder.Code)
 	}
 }
 
 func TestStrangerCanPingButNotCall(t *testing.T) {
-	key := newKey(t)
-	handler := New(attest.Dev{}, key, testBackendPublic)
-	if result := callAs(t, handler, key.PublicKey(), "", MethodPing, nil); result.Value != "pong" {
+	keys := newKeys(t)
+	handler := newHandler(attest.Dev{}, keys, testBackendPublic)
+	if result := callAs(t, handler, keys.HybridPublicKey(), "", MethodPing, nil); result.Value != "pong" {
 		t.Errorf("unsigned ping: %+v", result)
 	}
-	if result := callAs(t, handler, key.PublicKey(), "", MethodSearch, web.SearchRequest{Query: "q"}); result.Error == "" {
+	if result := callAs(t, handler, keys.HybridPublicKey(), "", MethodSearch, web.SearchRequest{Query: "q"}); result.Error == "" {
 		t.Errorf("unsigned search: %+v", result)
 	}
 }
 
 func TestChannelRejectsForgedBackendSignature(t *testing.T) {
-	key := newKey(t)
-	request, _, err := channel.Seal(key.PublicKey(), []byte(`{"method":"ping"}`))
+	keys := newKeys(t)
+	request, _, err := channel.Seal(keys.HybridPublicKey(), []byte(`{"method":"ping"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,32 +274,32 @@ func TestChannelRejectsForgedBackendSignature(t *testing.T) {
 	httpRequest := httptest.NewRequest(http.MethodPost, "/channel", bytes.NewReader(body))
 	httpRequest.Header = backendauth.Sign(forger, testAccount, backendauth.GrantConnectors, body, time.Now())
 	recorder := httptest.NewRecorder()
-	New(attest.Dev{}, key, testBackendPublic).ServeHTTP(recorder, httpRequest)
+	newHandler(attest.Dev{}, keys, testBackendPublic).ServeHTTP(recorder, httpRequest)
 	if recorder.Code != http.StatusUnauthorized {
 		t.Errorf("status = %d, want 401", recorder.Code)
 	}
 }
 
 func TestRelayNeedsTheBackendsSignature(t *testing.T) {
-	key := newKey(t)
-	handler := New(attest.Dev{}, key, testBackendPublic)
+	keys := newKeys(t)
+	handler := newHandler(attest.Dev{}, keys, testBackendPublic)
 	request := relay.Request{URL: "https://127.0.0.1/mcp"}
 
-	if result := callAs(t, handler, key.PublicKey(), "", MethodRelay, request); result.Error != "call needs a request signed by the backend for an account" {
+	if result := callAs(t, handler, keys.HybridPublicKey(), "", MethodRelay, request); result.Error != "call needs a request signed by the backend for an account" {
 		t.Errorf("unsigned relay: %+v", result)
 	}
 	// Signed, the call reaches the relay, which refuses the loopback address.
-	if result := call(t, handler, key.PublicKey(), MethodRelay, request); result.Error != relay.ErrBlocked.Error() {
+	if result := call(t, handler, keys.HybridPublicKey(), MethodRelay, request); result.Error != relay.ErrBlocked.Error() {
 		t.Errorf("signed relay: %+v", result)
 	}
 }
 
 func TestSealedRequestIsAnsweredOnce(t *testing.T) {
-	key := newKey(t)
-	handler := New(attest.Dev{}, key, testBackendPublic)
-	session := newSession(t, handler, key.PublicKey(), testAccount)
+	keys := newKeys(t)
+	handler := newHandler(attest.Dev{}, keys, testBackendPublic)
+	session := newSession(t, handler, keys.HybridPublicKey(), testAccount)
 	params := marshal(t, relay.Request{URL: "https://127.0.0.1/mcp"})
-	body, replyKey := seal(t, key.PublicKey(), Call{Method: MethodRelay, Session: session, Params: params})
+	body, replyKey := seal(t, keys.HybridPublicKey(), Call{Method: MethodRelay, Session: session, Params: params})
 
 	if result := send(t, handler, testAccount, body, replyKey); result.Error != relay.ErrBlocked.Error() {
 		t.Fatalf("first time: %+v", result)
@@ -299,16 +310,16 @@ func TestSealedRequestIsAnsweredOnce(t *testing.T) {
 }
 
 func TestCallsNeedASession(t *testing.T) {
-	key := newKey(t)
-	handler := New(attest.Dev{}, key, testBackendPublic)
-	session := newSession(t, handler, key.PublicKey(), testAccount)
+	keys := newKeys(t)
+	handler := newHandler(attest.Dev{}, keys, testBackendPublic)
+	session := newSession(t, handler, keys.HybridPublicKey(), testAccount)
 	params := marshal(t, relay.Request{URL: "https://127.0.0.1/mcp"})
 
 	for name, attempt := range map[string]struct{ account, session string }{
 		"no session":                {testAccount, ""},
 		"another account's session": {"account-2", session},
 	} {
-		body, replyKey := seal(t, key.PublicKey(), Call{Method: MethodRelay, Session: attempt.session, Params: params})
+		body, replyKey := seal(t, keys.HybridPublicKey(), Call{Method: MethodRelay, Session: attempt.session, Params: params})
 		if result := send(t, handler, attempt.account, body, replyKey); result.Error != sessions.ErrExpired.Error() {
 			t.Errorf("%s: %+v", name, result)
 		}
@@ -316,9 +327,9 @@ func TestCallsNeedASession(t *testing.T) {
 }
 
 func TestStrangerCannotOpenASession(t *testing.T) {
-	key := newKey(t)
-	body, replyKey := seal(t, key.PublicKey(), Call{Method: MethodSession})
-	result := send(t, New(attest.Dev{}, key, testBackendPublic), "", body, replyKey)
+	keys := newKeys(t)
+	body, replyKey := seal(t, keys.HybridPublicKey(), Call{Method: MethodSession})
+	result := send(t, newHandler(attest.Dev{}, keys, testBackendPublic), "", body, replyKey)
 	if result.Error != "call needs a request signed by the backend for an account" {
 		t.Errorf("unsigned session: %+v", result)
 	}
@@ -330,47 +341,47 @@ var testApps = apps.Config{
 }
 
 func TestOnlyTheBackendSetsTheApps(t *testing.T) {
-	key := newKey(t)
-	handler := New(attest.Dev{}, key, testBackendPublic)
+	keys := newKeys(t)
+	handler := newHandler(attest.Dev{}, keys, testBackendPublic)
 
 	for name, account := range map[string]string{"a stranger": "", "an account": testAccount} {
-		if result := callAs(t, handler, key.PublicKey(), account, MethodApps, testApps); result.Error != "only the backend sets the apps" {
+		if result := callAs(t, handler, keys.HybridPublicKey(), account, MethodApps, testApps); result.Error != "only the backend sets the apps" {
 			t.Errorf("%s: %+v", name, result)
 		}
 	}
-	if result := callAs(t, handler, key.PublicKey(), asBackend, MethodApps, testApps); result.Value != float64(1) {
+	if result := callAs(t, handler, keys.HybridPublicKey(), asBackend, MethodApps, testApps); result.Value != float64(1) {
 		t.Errorf("the backend: %+v", result)
 	}
 }
 
 func TestBackendActsForNoAccount(t *testing.T) {
-	key := newKey(t)
-	handler := New(attest.Dev{}, key, testBackendPublic)
+	keys := newKeys(t)
+	handler := newHandler(attest.Dev{}, keys, testBackendPublic)
 	for _, method := range []string{MethodSession, MethodRelay, MethodToken, MethodSearch, MethodFetch} {
-		if result := callAs(t, handler, key.PublicKey(), asBackend, method, nil); result.Error != "call needs a request signed by the backend for an account" {
+		if result := callAs(t, handler, keys.HybridPublicKey(), asBackend, method, nil); result.Error != "call needs a request signed by the backend for an account" {
 			t.Errorf("%s: %+v", method, result)
 		}
 	}
 }
 
 func TestTokenExchangeNeedsTheAppsSecret(t *testing.T) {
-	key := newKey(t)
-	handler := New(attest.Dev{}, key, testBackendPublic)
+	keys := newKeys(t)
+	handler := newHandler(attest.Dev{}, keys, testBackendPublic)
 	// A grant the enclave refuses, so the test never reaches out to GitHub:
 	// the refusal comes only once the app is known.
 	request := apps.TokenRequest{App: "github", GrantType: "client_credentials"}
 
-	if result := call(t, handler, key.PublicKey(), MethodToken, request); result.Error != apps.ErrUnknownApp.Error() {
+	if result := call(t, handler, keys.HybridPublicKey(), MethodToken, request); result.Error != apps.ErrUnknownApp.Error() {
 		t.Errorf("before the backend handed over: %+v", result)
 	}
-	callAs(t, handler, key.PublicKey(), asBackend, MethodApps, testApps)
-	if result := call(t, handler, key.PublicKey(), MethodToken, request); result.Error != apps.ErrInvalidRequest.Error() {
+	callAs(t, handler, keys.HybridPublicKey(), asBackend, MethodApps, testApps)
+	if result := call(t, handler, keys.HybridPublicKey(), MethodToken, request); result.Error != apps.ErrInvalidRequest.Error() {
 		t.Errorf("after the backend handed over: %+v", result)
 	}
 }
 
 func TestStrangersCannotUseUpTheBackendsAttestations(t *testing.T) {
-	handler := New(attest.Dev{}, newKey(t), testBackendPublic)
+	handler := newHandler(attest.Dev{}, newKeys(t), testBackendPublic)
 	nonce := hex.EncodeToString(make([]byte, attest.NonceSize))
 	target := "/attestation?nonce=" + nonce
 	for range attestationBurst + 1 {
@@ -398,14 +409,14 @@ func TestStrangersCannotUseUpTheBackendsAttestations(t *testing.T) {
 }
 
 func TestUnsignedRequestsStaySmall(t *testing.T) {
-	key := newKey(t)
-	handler := New(attest.Dev{}, key, testBackendPublic)
+	keys := newKeys(t)
+	handler := newHandler(attest.Dev{}, keys, testBackendPublic)
 	padding := marshal(t, strings.Repeat("x", maxUnsignedRequestSize))
-	body, _ := seal(t, key.PublicKey(), Call{Method: MethodPing, Params: padding})
+	body, _ := seal(t, keys.HybridPublicKey(), Call{Method: MethodPing, Params: padding})
 	if code := post(handler, http.Header{}, body).Code; code != http.StatusRequestEntityTooLarge {
 		t.Errorf("unsigned status = %d, want 413", code)
 	}
-	body, replyKey := seal(t, key.PublicKey(), Call{Method: MethodPing, Params: padding})
+	body, replyKey := seal(t, keys.HybridPublicKey(), Call{Method: MethodPing, Params: padding})
 	if result := send(t, handler, testAccount, body, replyKey); result.Value != "pong" {
 		t.Errorf("signed: %+v", result)
 	}
@@ -417,7 +428,7 @@ func TestSignatureIsCheckedBeforeTheBodyIsRead(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/channel", failingReader{t})
 	request.Header = backendauth.Sign(forger, testAccount, backendauth.GrantConnectors, body, time.Now())
 	recorder := httptest.NewRecorder()
-	New(attest.Dev{}, newKey(t), testBackendPublic).ServeHTTP(recorder, request)
+	newHandler(attest.Dev{}, newKeys(t), testBackendPublic).ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusUnauthorized {
 		t.Errorf("status = %d, want 401", recorder.Code)
 	}
@@ -431,19 +442,19 @@ func (r failingReader) Read([]byte) (int, error) {
 }
 
 func TestBodyHasToBeTheSignedOne(t *testing.T) {
-	key := newKey(t)
-	handler := New(attest.Dev{}, key, testBackendPublic)
-	signedBody, _ := seal(t, key.PublicKey(), Call{Method: MethodSession})
-	otherBody, _ := seal(t, key.PublicKey(), Call{Method: MethodSession})
+	keys := newKeys(t)
+	handler := newHandler(attest.Dev{}, keys, testBackendPublic)
+	signedBody, _ := seal(t, keys.HybridPublicKey(), Call{Method: MethodSession})
+	otherBody, _ := seal(t, keys.HybridPublicKey(), Call{Method: MethodSession})
 	if code := post(handler, signedFor(testAccount, backendauth.GrantSession, signedBody), otherBody).Code; code != http.StatusUnauthorized {
 		t.Errorf("status = %d, want 401", code)
 	}
 }
 
 func TestCallsNeedTheGrantOfTheirKind(t *testing.T) {
-	key := newKey(t)
-	handler := New(attest.Dev{}, key, testBackendPublic)
-	session := newSession(t, handler, key.PublicKey(), testAccount)
+	keys := newKeys(t)
+	handler := newHandler(attest.Dev{}, keys, testBackendPublic)
+	session := newSession(t, handler, keys.HybridPublicKey(), testAccount)
 	for method, grant := range map[string]backendauth.Grant{
 		MethodRelay:  backendauth.GrantSearch,
 		MethodToken:  backendauth.GrantFetch,
@@ -451,7 +462,7 @@ func TestCallsNeedTheGrantOfTheirKind(t *testing.T) {
 		MethodFetch:  backendauth.GrantSession,
 		MethodImage:  backendauth.GrantSearch,
 	} {
-		body, replyKey := seal(t, key.PublicKey(), Call{Method: method, Session: session, Params: marshal(t, map[string]string{})})
+		body, replyKey := seal(t, keys.HybridPublicKey(), Call{Method: method, Session: session, Params: marshal(t, map[string]string{})})
 		if result := sendWithGrant(t, handler, testAccount, grant, body, replyKey); result.Error != "the backend did not allow this call" {
 			t.Errorf("%s under %s: %+v", method, grant, result)
 		}
@@ -459,24 +470,24 @@ func TestCallsNeedTheGrantOfTheirKind(t *testing.T) {
 }
 
 func TestAnyGrantOpensASession(t *testing.T) {
-	key := newKey(t)
-	handler := New(attest.Dev{}, key, testBackendPublic)
-	body, replyKey := seal(t, key.PublicKey(), Call{Method: MethodSession})
+	keys := newKeys(t)
+	handler := newHandler(attest.Dev{}, keys, testBackendPublic)
+	body, replyKey := seal(t, keys.HybridPublicKey(), Call{Method: MethodSession})
 	if result := sendWithGrant(t, handler, testAccount, backendauth.GrantSession, body, replyKey); result.Error != "" || result.Value == "" {
 		t.Errorf("result = %+v", result)
 	}
 }
 
 func TestOnlyAFailedSearchIsMarkedInTheClear(t *testing.T) {
-	key := newKey(t)
-	handler := New(attest.Dev{}, key, testBackendPublic)
-	session := newSession(t, handler, key.PublicKey(), testAccount)
-	searchBody, _ := seal(t, key.PublicKey(), Call{Method: MethodSearch, Session: session, Params: marshal(t, web.SearchRequest{Query: "q"})})
+	keys := newKeys(t)
+	handler := newHandler(attest.Dev{}, keys, testBackendPublic)
+	session := newSession(t, handler, keys.HybridPublicKey(), testAccount)
+	searchBody, _ := seal(t, keys.HybridPublicKey(), Call{Method: MethodSearch, Session: session, Params: marshal(t, web.SearchRequest{Query: "q"})})
 	failed := post(handler, signedFor(testAccount, backendauth.GrantSearch, searchBody), searchBody)
 	if failed.Header().Get(backendauth.HeaderCallFailed) == "" {
 		t.Error("a search that could not run is not marked")
 	}
-	relayBody, _ := seal(t, key.PublicKey(), Call{Method: MethodRelay, Session: session, Params: marshal(t, relay.Request{URL: "https://127.0.0.1/"})})
+	relayBody, _ := seal(t, keys.HybridPublicKey(), Call{Method: MethodRelay, Session: session, Params: marshal(t, relay.Request{URL: "https://127.0.0.1/"})})
 	refused := post(handler, signedFor(testAccount, backendauth.GrantConnectors, relayBody), relayBody)
 	if refused.Header().Get(backendauth.HeaderCallFailed) != "" {
 		t.Error("a connector call's outcome is visible to the backend")
@@ -484,25 +495,25 @@ func TestOnlyAFailedSearchIsMarkedInTheClear(t *testing.T) {
 }
 
 func TestImageIsAllowedByTheFetchGrant(t *testing.T) {
-	key := newKey(t)
-	handler := New(attest.Dev{}, key, testBackendPublic)
+	keys := newKeys(t)
+	handler := newHandler(attest.Dev{}, keys, testBackendPublic)
 	request := web.FetchRequest{URL: "http://127.0.0.1/card.png"}
-	if result := call(t, handler, key.PublicKey(), MethodImage, request); result.Error != web.ErrFetchBlocked.Error() {
+	if result := call(t, handler, keys.HybridPublicKey(), MethodImage, request); result.Error != web.ErrFetchBlocked.Error() {
 		t.Errorf("result = %+v", result)
 	}
 }
 
 func TestSearchKeyComesWithTheApps(t *testing.T) {
-	key := newKey(t)
-	handler := New(attest.Dev{}, key, testBackendPublic)
+	keys := newKeys(t)
+	handler := newHandler(attest.Dev{}, keys, testBackendPublic)
 	search := web.SearchRequest{Query: " "}
 	config := testApps
 	config.SearchKey = "key"
-	callAs(t, handler, key.PublicKey(), asBackend, MethodApps, config)
-	if result := call(t, handler, key.PublicKey(), MethodSearch, search); result.Error != web.ErrEmptyQuery.Error() {
+	callAs(t, handler, keys.HybridPublicKey(), asBackend, MethodApps, config)
+	if result := call(t, handler, keys.HybridPublicKey(), MethodSearch, search); result.Error != web.ErrEmptyQuery.Error() {
 		t.Errorf("result = %+v", result)
 	}
-	if result := call(t, handler, key.PublicKey(), MethodFetch, web.FetchRequest{URL: "http://127.0.0.1/"}); result.Error != web.ErrFetchBlocked.Error() {
+	if result := call(t, handler, keys.HybridPublicKey(), MethodFetch, web.FetchRequest{URL: "http://127.0.0.1/"}); result.Error != web.ErrFetchBlocked.Error() {
 		t.Errorf("fetch of a private address: %+v", result)
 	}
 }
